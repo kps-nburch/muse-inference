@@ -58,7 +58,7 @@ sudo xcodebuild -license accept
 xcodebuild -downloadComponent MetalToolchain
 ```
 
-From the repository root, install the package and build the native worker. The build fetches the pinned ExecuTorch sources.
+From the repository root, install the package and build the native worker. Source builds need Git read access to the pinned private `fairinternal/executorch_guac` submodule via the organization’s SSH remote. If you already initialized the old submodule, first save any local ExecuTorch edits, then run `git submodule sync -- third-party/executorch` and `git submodule update --init -- third-party/executorch`. Installing a prebuilt wheel does not require access to the fork.
 
 ```sh
 pip install -e .

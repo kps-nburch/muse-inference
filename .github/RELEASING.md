@@ -68,7 +68,9 @@ Use a dedicated build account or machine when possible: jobs execute with the
 runner account's filesystem permissions. Temporary workspaces are not a sandbox.
 
 All machines need Python 3.11+, Git and an authenticated [GitHub CLI](https://cli.github.com/).
-Registration requires repository administration access. The Mac additionally
+Registration requires repository administration access. Both native build runners also need their own organization-authorized Git SSH access to the private ExecuTorch fork; the workflow's `GITHUB_TOKEN` for this repo is not a cross-repo credential. Verify access as the runner account with `git ls-remote --symref org-26752604@github.com:fairinternal/executorch_guac.git HEAD`. Builds check out the committed gitlink, not the tip returned by this command.
+
+The Mac additionally
 needs macOS 26.2+, Xcode/Metal and a macOS 26.2+ SDK. The Linux runner needs the CUDA 13.2 toolkit, a compatible driver and GPU, and an x86-64-v3 CPU for Glimmer checkpoints. The wheel ABI and validation hardware are in **Linux CUDA** below.
 
 ```sh
