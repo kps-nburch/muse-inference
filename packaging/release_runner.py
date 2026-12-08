@@ -7,7 +7,8 @@ See .github/RELEASING.md for setup, release steps, and retries.
     python packaging/release_runner.py RUN_ID
     python packaging/release_runner.py RUN_ID --label cuda-13_2
 
-Approve the pypi deployment in GitHub when prompted. Ctrl+C cancels the run.
+For publication, a required reviewer approves the github-release or pypi deployment
+in GitHub. Ctrl+C cancels the run.
 """
 
 from __future__ import annotations
@@ -252,7 +253,7 @@ def run(run_id: int, labels: list[str] | None = None) -> int:
                     status = workflow["status"]
                     if status != previous:
                         print(
-                            "Approve the pypi deployment in GitHub."
+                            "Waiting for a required reviewer to approve the deployment on the GitHub Actions run page."
                             if status == "waiting"
                             else f"Run: {status}",
                             flush=True,

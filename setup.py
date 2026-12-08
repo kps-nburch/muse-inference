@@ -75,7 +75,7 @@ class SourceDist(sdist):
         self.acquisition["copy_sources"](self.source, destination)
         if self.cuda_stb_dir:
             shutil.copytree(self.cuda_stb_dir, destination.parent / "stb")
-        # Keep the source archive below PyPI's size limit without dropping build inputs.
+        # Omit upstream docs and media to keep the source archive small.
         for path in destination.rglob("*"):
             if path.is_file() and (
                 "docs" in path.relative_to(destination).parts
@@ -108,9 +108,9 @@ class PlatformWheel(bdist_wheel):
 
 metadata = tomllib.loads((root / "pyproject.toml").read_text())
 version = metadata["project"]["version"]
-repository = "https://github.com/mergennachin/muse-inference"
+repository = "https://github.com/meta-models/muse-inference"
 source_url = f"{repository}/tree/v{version}"
-# Use the same installation instructions on GitHub and PyPI.
+# Resolve relative README links against the release tag in package metadata.
 readme = (root / "README.md").read_text()
 readme = readme.replace(
     "(default_config.toml)", f"({repository}/blob/v{version}/default_config.toml)"

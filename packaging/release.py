@@ -1,4 +1,4 @@
-"""Collect platform wheels and publish the same verified bytes to both registries.
+"""Collect tested platform wheels and publish the verified bytes to GitHub Releases.
 
 Native builds and installation tests belong on each platform's runner. This
 script only inspects archives and hashes, so collection/publication need no GPU.
@@ -13,12 +13,8 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
-import time
 import tomllib
-import urllib.error
-import urllib.request
 import zipfile
 from email.parser import Parser
 from pathlib import Path
@@ -100,10 +96,14 @@ def inspect_wheel(wheel: Path, platform: str, release: dict) -> dict:
     return dict(platform=platform, filename=wheel.name, sha256=digest(wheel), size=wheel.stat().st_size)
 
 
+def checksums(wheels: list[dict]) -> str:
+    return "".join(f"{w['sha256']}  {w['filename']}\n" for w in sorted(wheels, key=lambda w: w["platform"]))
+
+
 def write_bundle(directory: Path, wheels: list[dict]) -> None:
     wheels = sorted(wheels, key=lambda entry: entry["platform"])
     (directory / "release.json").write_text(json.dumps({**context(), "wheels": wheels}, indent=2) + "\n")
-    (directory / "SHA256SUMS").write_text("".join(f"{w['sha256']}  {w['filename']}\n" for w in wheels))
+    (directory / "SHA256SUMS").write_text(checksums(wheels))
 
 
 def load_bundle(directory: Path, platform: str | None = None) -> dict:
@@ -123,6 +123,8 @@ def load_bundle(directory: Path, platform: str | None = None) -> dict:
         wheel = directory / entry["filename"]
         if wheel.name != entry["filename"] or inspect_wheel(wheel, entry["platform"], expected) != entry:
             raise ValueError(f"Artifact checksum or metadata mismatch: {entry['filename']}")
+    if (directory / "SHA256SUMS").read_bytes() != checksums(wheels).encode():
+        raise ValueError("SHA256SUMS differs from the wheel manifest")
     return manifest
 
 
@@ -140,14 +142,10 @@ def attest(directory: Path, manifest: dict) -> None:
 
 def plan() -> None:
     release = context()
-    builds = []
-    for name, entry in platforms().items():
-        job = dict(platform=name, runner=[*entry["runner"], f"muse-inference-{os.environ['GITHUB_RUN_ID']}"])
-        builds.append(job)
+    enabled = list(platforms())
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        for name, value in {"build": {"include": builds}, "platforms": list(platforms())}.items():
-            output.write(f"{name}={json.dumps(value)}\n")
-    print(f"Release {release['version']} at {release['commit']}: {', '.join(platforms())}")
+        output.write(f"platforms={json.dumps(enabled)}\n")
+    print(f"Release {release['version']} at {release['commit']}: {', '.join(enabled)}")
 
 
 def record(directory: Path, platform: str) -> None:
@@ -186,75 +184,20 @@ def collect(source: Path, destination: Path, verify_attestations: bool) -> None:
     load_bundle(destination)
 
 
-def published_files(version: str) -> dict:
-    try:
-        with urllib.request.urlopen(f"https://pypi.org/pypi/muse-inference/{version}/json", timeout=30) as response:
-            return {entry["filename"]: entry for entry in json.load(response)["urls"]}
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return {}
-        raise
-
-
-def match_published(entry: dict, published: dict) -> None:
-    if published["digests"]["sha256"] != entry["sha256"] or published["size"] != entry["size"]:
-        raise ValueError(f"PyPI already has different bytes for {entry['filename']}; use a new version")
-
-
 def require_tag(manifest: dict) -> None:
     if manifest["ref"] != f"refs/tags/v{manifest['version']}":
         raise ValueError("Publishing requires the matching version tag")
 
 
-def publish(directory: Path) -> None:
-    manifest = load_bundle(directory)
-    require_tag(manifest)
-    attest(directory, manifest)
-    published = published_files(manifest["version"])
-    if set(published) - {w["filename"] for w in manifest["wheels"]}:
-        raise ValueError("PyPI contains unexpected files for this version")
-    # Validate every existing file before uploading anything on a partial retry.
-    for entry in manifest["wheels"]:
-        if entry["filename"] in published:
-            match_published(entry, published[entry["filename"]])
-    for entry in manifest["wheels"]:
-        wheel = str(directory / entry["filename"])
-        if entry["filename"] in published:
-            print(f"Already published with matching checksum: {entry['filename']}")
-            continue
-        command(sys.executable, "-m", "pypi_attestations", "sign", wheel)
-        command(
-            sys.executable, "-m", "pypi_attestations", "verify", "attestation",
-            "--identity", f"https://github.com/{os.environ['GITHUB_WORKFLOW_REF']}", wheel,
-        )
-        command("uv", "publish", "--trusted-publishing", "always", wheel, wheel + ".publish.attestation")
-
-
-def download_published(source: Path, destination: Path, platform: str | None) -> None:
-    manifest = load_bundle(source, platform)
-    require_tag(manifest)
-    for attempt in range(12):
-        published = published_files(manifest["version"])
-        if all(w["filename"] in published for w in manifest["wheels"]):
-            break
-        if attempt == 11:
-            raise ValueError("Published files did not appear on PyPI")
-        time.sleep(10)
-    destination.mkdir(parents=True, exist_ok=True)
-    for entry in manifest["wheels"]:
-        remote = published[entry["filename"]]
-        match_published(entry, remote)
-        wheel = destination / entry["filename"]
-        with urllib.request.urlopen(remote["url"], timeout=60) as response, wheel.open("wb") as output:
-            shutil.copyfileobj(response, output)
-        if digest(wheel) != entry["sha256"] or wheel.stat().st_size != entry["size"]:
-            raise ValueError(f"Downloaded wheel differs from tested bytes: {wheel.name}")
-        command(
-            sys.executable, "-m", "pypi_attestations", "verify", "pypi",
-            "--repository", f"https://github.com/{os.environ['GITHUB_REPOSITORY']}", str(wheel),
-        )
-    write_bundle(destination, manifest["wheels"])
-    load_bundle(destination, platform)
+def verify_release_assets(directory: Path, repo: str, tag: str, filenames: list[str]) -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+        downloaded = Path(temporary)
+        command("gh", "release", "download", tag, "--repo", repo, "--dir", temporary)
+        if {p.name for p in downloaded.iterdir()} != set(filenames):
+            raise ValueError("GitHub Release asset set differs from the candidate")
+        for name in filenames:
+            if digest(downloaded / name) != digest(directory / name):
+                raise ValueError(f"GitHub Release asset differs from tested bytes: {name}")
 
 
 def github_release(directory: Path) -> None:
@@ -263,7 +206,6 @@ def github_release(directory: Path) -> None:
     manifest = load_bundle(directory)
     require_tag(manifest)
     attest(directory, manifest)
-    write_bundle(directory, manifest["wheels"])
     repo, tag = os.environ["GITHUB_REPOSITORY"], manifest["ref"].removeprefix("refs/tags/")
     result = subprocess.run(
         ["gh", "release", "view", tag, "--repo", repo, "--json", "isDraft,assets"],
@@ -276,11 +218,7 @@ def github_release(directory: Path) -> None:
     if existing and {a["name"] for a in existing["assets"]} - set(filenames):
         raise ValueError("GitHub Release contains unexpected assets")
     if existing and not existing["isDraft"]:
-        with tempfile.TemporaryDirectory() as temporary:
-            command("gh", "release", "download", tag, "--repo", repo, "--dir", temporary)
-            for name in filenames:
-                if digest(Path(temporary) / name) != digest(directory / name):
-                    raise ValueError(f"Published GitHub asset differs: {name}")
+        verify_release_assets(directory, repo, tag, filenames)
         return
     rows = []
     for entry in manifest["wheels"]:
@@ -289,12 +227,12 @@ def github_release(directory: Path) -> None:
         url = f"https://github.com/{repo}/releases/download/{tag}/{entry['filename']}"
         rows.append(f"| `{name}` — {info['description']} | {info['requirements']} | [Prebuilt wheel]({url}) |")
     notes = (
-        "Run Meta’s Muse models locally.\n\n```sh\npip install --upgrade muse-inference\n"
+        "Download the one wheel matching your platform into an empty directory, then run:\n\n"
+        "```sh\npython -m pip install ./muse_inference-*.whl\n"
         "muse-inference pull glimmer_1_0\nmuse-inference serve\n```\n\n### Prebuilt downloads\n\n"
         "| Platform | Requirements | Download |\n| --- | --- | --- |\n"
         + "\n".join(rows)
-        + f"\n\nThese wheels are identical to [PyPI {manifest['version']}](https://pypi.org/project/muse-inference/{manifest['version']}/). "
-        "They include the native runtime; no source build is needed. Model weights are downloaded separately.\n\n"
+        + "\n\nThese wheels include the native runtime; no source build is needed. Model weights are downloaded separately.\n\n"
         f"[Build provenance](https://github.com/{repo}/attestations) · "
         f"[Release workflow](https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']})\n\n"
         "`SHA256SUMS` contains every wheel's checksum.\n\n"
@@ -309,6 +247,7 @@ def github_release(directory: Path) -> None:
                     "--title", manifest["version"], "--notes-file", str(body))
         assets = [f"{directory / w['filename']}#{w['platform']} prebuilt wheel" for w in manifest["wheels"]]
         command("gh", "release", "upload", tag, "--repo", repo, *assets, str(directory / "SHA256SUMS"), "--clobber")
+        verify_release_assets(directory, repo, tag, filenames)
         command("gh", "release", "edit", tag, "--repo", repo, "--draft=false", *flags,
                 "--title", manifest["version"], "--notes-file", str(body))
 
@@ -324,13 +263,8 @@ def main() -> None:
     p.add_argument("source", type=Path)
     p.add_argument("destination", type=Path)
     p.add_argument("--attest", action="store_true")
-    for name in ("publish", "github"):
-        p = sub.add_parser(name)
-        p.add_argument("directory", type=Path)
-    p = sub.add_parser("download")
-    p.add_argument("source", type=Path)
-    p.add_argument("destination", type=Path)
-    p.add_argument("--platform")
+    p = sub.add_parser("github")
+    p.add_argument("directory", type=Path)
     args = parser.parse_args()
     if args.command == "plan":
         plan()
@@ -338,11 +272,7 @@ def main() -> None:
         record(args.directory, args.platform)
     elif args.command == "collect":
         collect(args.source, args.destination, args.attest)
-    elif args.command == "publish":
-        publish(args.directory)
-    elif args.command == "download":
-        download_published(args.source, args.destination, args.platform)
-    else:
+    elif args.command == "github":
         github_release(args.directory)
 
 

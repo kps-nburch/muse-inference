@@ -25,8 +25,10 @@ source .venv/bin/activate
 
 </details>
 
+Download **one wheel** from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) into an empty folder. Choose `macosx_26_0_arm64` for Apple silicon on macOS 26.2+, or `manylinux_2_34_x86_64` for x86-64 Linux with glibc 2.34+ and an NVIDIA driver supporting CUDA 13.2. From that folder, run:
+
 ```sh
-pip install muse-inference
+python -m pip install ./muse_inference-*.whl
 muse-inference pull glimmer
 muse-inference serve
 ```

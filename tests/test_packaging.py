@@ -86,7 +86,10 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
         )
         metadata = Parser().parsestr(archive.read(metadata_name).decode())
         description = metadata.get_payload()
-        assert "pip install muse-inference" in description
+        repository = "https://github.com/meta-models/muse-inference"
+        assert f"{repository}/releases" in description
+        assert "python -m pip install ./muse_inference-*.whl" in description
+        assert "pip install muse-inference" not in description
         assert "pip install -e ." in description
         if platform.system() == "Linux":
             assert wheel.name.endswith("-py3-none-linux_x86_64.whl")
@@ -96,7 +99,8 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
             assert tag in set(mac_platforms((26, 2), "arm64"))
             assert tag in set(mac_platforms((27, 0), "arm64"))
             assert tag not in set(mac_platforms((15, 0), "arm64"))
-        source_url = f"https://github.com/mergennachin/muse-inference/tree/v{metadata['Version']}"
+        source_url = f"{repository}/tree/v{metadata['Version']}"
+        assert f"Repository, {repository}" in metadata.get_all("Project-URL")
         assert f"Source, {source_url}" in metadata.get_all("Project-URL")
         assert f"/blob/v{metadata['Version']}/default_config.toml" in description
     assert "pip install -e ." in (project / "README.md").read_text()
