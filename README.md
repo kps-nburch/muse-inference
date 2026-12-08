@@ -37,6 +37,8 @@ muse-inference serve
 
 This opens a server at `http://127.0.0.1:8000`. Press **Ctrl+C** to stop it.
 
+> **Temporary — remove before the Glimmer 1.5 release:** The example below is for testing local release candidates.
+
 For a local release-candidate `.pte`, you can choose the tokenizer folder directly:
 
 ```sh
