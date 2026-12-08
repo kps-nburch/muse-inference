@@ -81,8 +81,8 @@ GitHub's default `self-hosted` label. Hardware labels are optional and separate:
 
 | Runner | Required custom label | Example optional hardware label |
 | --- | --- | --- |
-| Apple silicon / Metal | `mac` | `M2` |
-| Linux / CUDA 13.2 | `linux_cuda-13_2` | `A100` |
+| Apple silicon / Metal | `darwin-arm64` | `M2` |
+| Linux / CUDA 13.2 | `linux-x86_64-cuda-13_2` | `A100` |
 
 By default the workflows match any runner with the required platform label.
 To narrow a manual run, pass `-f mac-hardware-label=M2` and/or
@@ -90,12 +90,12 @@ To narrow a manual run, pass `-f mac-hardware-label=M2` and/or
 set `MUSE_INFERENCE_MAC_HARDWARE_LABEL` or `MUSE_INFERENCE_CUDA_HARDWARE_LABEL`
 in repository Actions variables. A dispatch input overrides the corresponding
 variable; leave both unset for no hardware filter. Use one additional label per
-platform, not a comma-separated list. For example, an M5 labeled `mac` is
+platform, not a comma-separated list. For example, an M5 labeled `darwin-arm64` is
 eligible when no Mac hardware filter is configured.
 
 For a new runner, use the matching archive and setup instructions from GitHub,
-verify its checksum, and pass `--labels mac` or `--labels linux_cuda-13_2`
-to `./config.sh` (optionally `mac,M2` or `linux_cuda-13_2,A100`). For an existing runner, edit its labels in Settings; do not
+verify its checksum, and pass `--labels darwin-arm64` or `--labels linux-x86_64-cuda-13_2`
+to `./config.sh` (optionally `darwin-arm64,M2` or `linux-x86_64-cuda-13_2,A100`). For an existing runner, edit its labels in Settings; do not
 register a duplicate. Keep `./run.sh` or the runner service online across
 runs. No dispatch, retry, tag, or promotion needs a new runner label.
 

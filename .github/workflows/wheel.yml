@@ -40,8 +40,8 @@ jobs:
     # Keep the base labels even when an optional hardware selector is supplied.
     runs-on: &mac-runner >-
       ${{ fromJSON((inputs.mac-hardware-label || vars.MUSE_INFERENCE_MAC_HARDWARE_LABEL)
-          && format('["self-hosted","mac",{0}]', toJSON(inputs.mac-hardware-label || vars.MUSE_INFERENCE_MAC_HARDWARE_LABEL))
-          || '["self-hosted","mac"]') }}
+          && format('["self-hosted","darwin-arm64",{0}]', toJSON(inputs.mac-hardware-label || vars.MUSE_INFERENCE_MAC_HARDWARE_LABEL))
+          || '["self-hosted","darwin-arm64"]') }}
     timeout-minutes: 5
     permissions:
       contents: read

@@ -23,8 +23,8 @@ jobs:
   build:
     name: Build linux-x86_64-cuda-13_2
     runs-on: &cuda-runner >-
-      ${{ fromJSON(inputs.hardware-label && format('["self-hosted","linux_cuda-13_2",{0}]', toJSON(inputs.hardware-label))
-          || '["self-hosted","linux_cuda-13_2"]') }}
+      ${{ fromJSON(inputs.hardware-label && format('["self-hosted","linux-x86_64-cuda-13_2",{0}]', toJSON(inputs.hardware-label))
+          || '["self-hosted","linux-x86_64-cuda-13_2"]') }}
     timeout-minutes: 90
     permissions:
       contents: read

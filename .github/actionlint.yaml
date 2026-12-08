@@ -1,2 +1,2 @@
 self-hosted-runner:
-  labels: [mac, linux_cuda-13_2]
+  labels: [darwin-arm64, linux-x86_64-cuda-13_2]

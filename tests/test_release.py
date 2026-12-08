@@ -23,8 +23,8 @@ def release(tmp_path, monkeypatch):
     (project / ".github").mkdir(parents=True)
     (project / "pyproject.toml").write_text('[project]\nversion = "1.2.0.dev1"\n')
     entries = {
-        "darwin-arm64": {"runner": ["self-hosted", "mac"], "workflow": "mac_wheel.yml", "wheel_tag": "py3-none-macosx_26_0_arm64", "description": "Metal", "requirements": "macOS 26.2+"},
-        "linux-x86_64-cuda-13_2": {"runner": ["self-hosted", "linux_cuda-13_2"], "workflow": "linux_wheel.yml", "wheel_tag": "py3-none-manylinux_2_28_x86_64", "description": "CUDA fixture", "requirements": "Linux fixture"},
+        "darwin-arm64": {"runner": ["self-hosted", "darwin-arm64"], "workflow": "mac_wheel.yml", "wheel_tag": "py3-none-macosx_26_0_arm64", "description": "Metal", "requirements": "macOS 26.2+"},
+        "linux-x86_64-cuda-13_2": {"runner": ["self-hosted", "linux-x86_64-cuda-13_2"], "workflow": "linux_wheel.yml", "wheel_tag": "py3-none-manylinux_2_28_x86_64", "description": "CUDA fixture", "requirements": "Linux fixture"},
     }
     (project / ".github/release-platforms.json").write_text(json.dumps(entries))
     monkeypatch.setattr(module, "ROOT", project)
@@ -231,10 +231,10 @@ def test_release_jobs_use_stable_hardware_labels():
     platforms = json.loads((ROOT / ".github/release-platforms.json").read_text())
     coordinator = yaml.load((ROOT / ".github/workflows/wheel.yml").read_text(), Loader=yaml.BaseLoader)
     standalone = yaml.load((ROOT / ".github/workflows/wheel-linux-cuda.yml").read_text(), Loader=yaml.BaseLoader)
-    for platform, job, key, base in (("darwin-arm64", "mac", "mac", "mac"),
-                                     ("linux-x86_64-cuda-13_2", "linux", "cuda", "linux_cuda-13_2")):
+    for platform, job, key in (("darwin-arm64", "mac", "mac"),
+                               ("linux-x86_64-cuda-13_2", "linux", "cuda")):
         entry = platforms[platform]
-        required = ["self-hosted", base]
+        required = ["self-hosted", platform]
         assert entry["runner"] == required
         source = f"inputs.{key}-hardware-label || vars.MUSE_INFERENCE_{key.upper()}_HARDWARE_LABEL"
         assert coordinator["jobs"][job]["with"]["hardware-label"] == "${{ " + source + " }}"
