@@ -32,6 +32,14 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        # Update the parent first; checkout then syncs and fetches the pinned fork.
+        env: &parent-checkout
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: submodule.recurse
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          submodules: true
+          persist-credentials: false
       - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9
         with:
           version: 0.13.0
@@ -79,6 +87,7 @@ jobs:
           - '3.13'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        env: *parent-checkout
       - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9
         with:
           version: 0.13.0

@@ -256,6 +256,21 @@ def test_release_jobs_use_stable_hardware_labels():
                     assert route == coordinator["jobs"]["plan"]["runs-on"]
 
 
+def test_persistent_runner_checkout_fetches_submodules_only_for_native_builds():
+    import yaml
+
+    for filename in ("wheel.yml", "mac_wheel.yml", "linux_wheel.yml"):
+        workflow = yaml.load((ROOT / ".github/workflows" / filename).read_text(), Loader=yaml.BaseLoader)
+        for name, job in workflow["jobs"].items():
+            if "uses" in job:
+                continue
+            checkout, = (step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
+            assert checkout["env"]["GIT_CONFIG_KEY_0"] == "submodule.recurse"
+            assert checkout["env"]["GIT_CONFIG_VALUE_0"] == "false"
+            assert checkout["env"]["GIT_CONFIG_COUNT"] == "1"
+            assert (checkout.get("with", {}).get("submodules") == "true") == (name == "build")
+
+
 def test_workflow_requires_all_tests_before_publish():
     import yaml
 
