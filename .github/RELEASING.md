@@ -84,9 +84,12 @@ discoverable `nvcc` and `nvidia-smi` directories to `PATH`, and forwards
 `MUSE_INFERENCE_CXX_RUNTIME_DIR` when the build needs a GNU C++ runtime outside
 the compiler's default library directory.
 
-The Mac smoke test pulls model `glimmer_1_0`'s recommended variant (currently DFlash2).
-Allow roughly 20 GB for cached weights and sufficient memory. Smoke tests reuse
-the machine's Hugging Face cache but isolate selection state and use a free port.
+The generic installed-wheel smoke on both platforms requires an explicitly
+configured runner-local model; it never pulls a default. Supply an absolute
+`.pte` path or an export directory containing exactly one `.pte`. A CUDA
+export also requires a matching `aoti_cuda_blob.ptd` beside that PTE. Keep
+snapshot filenames intact rather than passing a resolved Hub blob path.
+Use an export compatible with the backend's local-model serving defaults.
 
 ## Linux CUDA
 
@@ -203,7 +206,9 @@ commands if you override the default.
 Push a review branch containing these workflows, then:
 
 ```sh
-gh workflow run wheel.yml --ref YOUR_BRANCH
+gh workflow run wheel.yml --ref YOUR_BRANCH \
+  -f metal-model-path=/absolute/path/on/mac/metal-export \
+  -f cuda-model-path=/absolute/path/on/linux/cuda-export
 gh run list --workflow wheel.yml --branch YOUR_BRANCH
 python packaging/release_runner.py RUN_ID
 ```
@@ -228,10 +233,14 @@ gh run list --workflow wheel-linux-cuda.yml --branch YOUR_BRANCH
 python packaging/release_runner.py RUN_ID --label cuda-13_2
 ```
 
-For coordinated releases, set the repository Actions variable
-`MUSE_INFERENCE_CUDA_MODEL_PATH` to the absolute path of the CUDA export on the
-Linux test runner. Tagged builds use that path. To override it on a manual run
-of `wheel.yml`, pass `-f cuda-model-path=/absolute/path/to/cuda-export`.
+For a tagged release, configure **both** repository Actions variables:
+`MUSE_INFERENCE_METAL_MODEL_PATH` (path on the Mac) and
+`MUSE_INFERENCE_CUDA_MODEL_PATH` (path on the Linux runner). A branch rehearsal
+can supply either path via its dispatch input instead. An absolute path is
+mandatory for each platform; the runner checks the export before compiling.
+PyPI-only promotion does not build or smoke-test, so it needs neither path.
+The separate CUDA image regression still tests the catalog's `pull` and `serve`
+semantics; it never supplies a missing path for the generic wheel smoke.
 
 The Linux workflow builds and attests the wheel, tests installation on Python
 3.11 and 3.13, and runs the live smoke and image tests on Python 3.13. It

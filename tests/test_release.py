@@ -257,13 +257,39 @@ def test_workflow_requires_all_tests_before_publish():
     assert "required_reviewers" in preflight["run"] and "refs/tags/v" in preflight["if"]
     assert jobs["mac"]["uses"] == "./.github/workflows/mac_wheel.yml"
     assert jobs["linux"]["uses"] == "./.github/workflows/linux_wheel.yml"
-    assert "cuda-model-path" in workflow["on"]["workflow_dispatch"]["inputs"]
-    assert jobs["linux"]["with"]["model-path"] == "${{ inputs.cuda-model-path || vars.MUSE_INFERENCE_CUDA_MODEL_PATH }}"
-    linux = yaml.load((ROOT / jobs["linux"]["uses"]).read_text(), Loader=yaml.BaseLoader)
-    assert linux["on"]["workflow_call"]["inputs"]["model-path"]["required"] == "true"
+    for job, backend in (("mac", "metal"), ("linux", "cuda")):
+        key = f"{backend}-model-path"
+        assert key in workflow["on"]["workflow_dispatch"]["inputs"]
+        expected_input = "${{ inputs." + key + " || vars.MUSE_INFERENCE_" + backend.upper() + "_MODEL_PATH }}"
+        assert jobs[job]["with"]["model-path"] == expected_input
+        reusable = yaml.load((ROOT / jobs[job]["uses"]).read_text(), Loader=yaml.BaseLoader)
+        assert reusable["on"]["workflow_call"]["inputs"]["model-path"]["required"] == "true"
+        build_steps = reusable["jobs"]["build"]["steps"]
+        check = next(s for s in build_steps if "--check-model-only" in s.get("run", ""))
+        build = next(s for s in build_steps if "python -m build --wheel" in s.get("run", ""))
+        assert build_steps.index(check) < build_steps.index(build)
+        smoke = next(s for s in reusable["jobs"]["test"]["steps"] if "packaging/smoke_wheel.py" in s.get("run", ""))
+        for step in (check, smoke):
+            assert step["env"]["MUSE_INFERENCE_MODEL_PATH"] == "${{ inputs.model-path }}"
+            assert '--model "$MUSE_INFERENCE_MODEL_PATH"' in step["run"]
     mac = yaml.load((ROOT / ".github/workflows/mac_wheel.yml").read_text(), Loader=yaml.BaseLoader)
     assert mac["jobs"]["test"]["needs"] == "build"
     assert mac["jobs"]["test"]["strategy"]["matrix"]["python"] == ["3.11", "3.13"]
+
+
+@pytest.mark.parametrize(("metal", "cuda", "allowed"), [
+    ("/models/Metal copy", "/models/CUDA copy", True), ("", "/models/cuda", False),
+    ("/models/metal", "", False), ("relative/metal", "/cuda", False), ("/metal", "relative/cuda", False),
+])
+def test_release_plan_needs_two_absolute_smoke_paths(metal, cuda, allowed):
+    import yaml
+
+    workflow = yaml.load((ROOT / ".github/workflows/wheel.yml").read_text(), Loader=yaml.BaseLoader)
+    step = next(s for s in workflow["jobs"]["plan"]["steps"] if "METAL_MODEL" in s.get("env", {}))
+    assert "!inputs.publish-to-pypi" in step["if"]
+    result = subprocess.run(["/bin/bash", "-eu", "-c", step["run"]],
+                            env={"METAL_MODEL": metal, "CUDA_MODEL": cuda}, capture_output=True)
+    assert (result.returncode == 0) is allowed
 
 
 @pytest.mark.parametrize(("api_result", "api_exit", "allowed"), [

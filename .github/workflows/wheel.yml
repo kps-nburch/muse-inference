@@ -8,8 +8,12 @@ on:
         description: Promote an existing GitHub Release to PyPI (select its version tag; no rebuild)
         type: boolean
         default: false
+      metal-model-path:
+        description: Absolute local Metal .pte or export directory (or configure MUSE_INFERENCE_METAL_MODEL_PATH)
+        type: string
+        required: false
       cuda-model-path:
-        description: Absolute CUDA export path on the Linux test runner (defaults to repository variable MUSE_INFERENCE_CUDA_MODEL_PATH)
+        description: Absolute local CUDA .pte or export directory (or configure MUSE_INFERENCE_CUDA_MODEL_PATH)
         type: string
         required: false
   push:
@@ -56,6 +60,16 @@ jobs:
             echo "::error::Configure at least one required reviewer for the $RELEASE_ENVIRONMENT environment."
             exit 1
           fi
+      - name: Require both smoke model paths for builds
+        if: ${{ !inputs.publish-to-pypi }}
+        env:
+          METAL_MODEL: ${{ inputs.metal-model-path || vars.MUSE_INFERENCE_METAL_MODEL_PATH }}
+          CUDA_MODEL: ${{ inputs.cuda-model-path || vars.MUSE_INFERENCE_CUDA_MODEL_PATH }}
+        run: |
+          if [[ "$METAL_MODEL" != /* || "$CUDA_MODEL" != /* ]]; then
+            echo '::error::Both Metal and CUDA smoke models need absolute paths. Supply metal-model-path and cuda-model-path, or set MUSE_INFERENCE_METAL_MODEL_PATH and MUSE_INFERENCE_CUDA_MODEL_PATH.'
+            exit 1
+          fi
       - id: plan
         run: python packaging/release.py plan
 
@@ -63,6 +77,8 @@ jobs:
     needs: plan
     if: ${{ !inputs.publish-to-pypi && contains(fromJSON(needs.plan.outputs.platforms), 'darwin-arm64') }}
     uses: ./.github/workflows/mac_wheel.yml
+    with:
+      model-path: ${{ inputs.metal-model-path || vars.MUSE_INFERENCE_METAL_MODEL_PATH }}
     permissions:
       contents: read
       id-token: write

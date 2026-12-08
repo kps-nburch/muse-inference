@@ -22,10 +22,11 @@ def test_wheel_smoke_passes_snapshot_filename_to_server(tmp_path, monkeypatch):
 
     blob = tmp_path / "blobs" / "digest"
     blob.parent.mkdir()
-    blob.touch()
+    blob.write_bytes(b"test program")
     checkpoint = tmp_path / "snapshot" / "model.pte"
     checkpoint.parent.mkdir()
     checkpoint.symlink_to(blob)
+    checkpoint.with_name("aoti_cuda_blob.ptd").write_bytes(b"test weights")
     monkeypatch.setattr(muse_inference, "__file__", str(Path(sys.prefix) / "muse_inference/__init__.py"))
 
     def inspect_launch(command, **kwargs):
@@ -36,6 +37,34 @@ def test_wheel_smoke_passes_snapshot_filename_to_server(tmp_path, monkeypatch):
     run = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"))["run"]
     with pytest.raises(RuntimeError, match="checked server command"):
         run(tmp_path / "reports", checkpoint)
+
+
+def test_wheel_smoke_requires_explicit_model():
+    script = Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"
+    proc = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
+    assert proc.returncode == 2 and "required: --model" in proc.stderr
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_local_smoke_model_preflight(platform, tmp_path, monkeypatch):
+    check = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"))["check_model"]
+    monkeypatch.setattr(sys, "platform", platform)
+    with pytest.raises(ValueError, match="absolute"):
+        check(Path("model.pte"))
+    with pytest.raises(ValueError, match="non-empty"):
+        check(tmp_path / "missing.pte")
+    with pytest.raises(ValueError, match="found 0"):
+        check(tmp_path)
+    model = tmp_path / "example model.pte"
+    model.write_bytes(b"test program")
+    if platform == "linux":
+        with pytest.raises(ValueError, match="aoti_cuda_blob.ptd"):
+            check(tmp_path)
+        model.with_name("aoti_cuda_blob.ptd").write_bytes(b"test weights")
+    assert check(tmp_path) == check(model) == model
+    (tmp_path / "second.pte").touch()
+    with pytest.raises(ValueError, match="found 2"):
+        check(tmp_path)
 
 
 def sse(*events, done=True):

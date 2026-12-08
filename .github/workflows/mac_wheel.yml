@@ -3,6 +3,10 @@ name: Mac wheel
 
 on:
   workflow_call:
+    inputs:
+      model-path:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -27,6 +31,10 @@ jobs:
           python-version: "3.11"
           activate-environment: true
           enable-cache: false
+      - name: Check local Metal smoke model
+        env:
+          MUSE_INFERENCE_MODEL_PATH: ${{ inputs.model-path }}
+        run: python packaging/smoke_wheel.py --check-model-only --model "$MUSE_INFERENCE_MODEL_PATH"
       - name: Build wheel
         run: |
           uv pip install build
@@ -80,7 +88,9 @@ jobs:
         run: python -m pytest tests -q --junitxml=reports/pytest.xml
       - name: Smoke test the installed wheel with a live model
         if: matrix.python == '3.13'
-        run: python packaging/smoke_wheel.py
+        env:
+          MUSE_INFERENCE_MODEL_PATH: ${{ inputs.model-path }}
+        run: python packaging/smoke_wheel.py --model "$MUSE_INFERENCE_MODEL_PATH"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

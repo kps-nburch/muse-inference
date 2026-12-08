@@ -17,10 +17,28 @@ from urllib.request import ProxyHandler, build_opener
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(output: Path, model: Path | None = None) -> None:
-    import muse_inference
-    from huggingface_hub.constants import HF_HUB_CACHE
+def check_model(model: Path) -> Path:
+    """Validate on the runner before building; keep HF snapshot symlinks intact."""
+    if not model.is_absolute():
+        raise ValueError("--model must be an absolute path to a local .pte or export directory")
+    if model.is_dir():
+        programs = [file for file in model.glob("*.pte") if file.is_file()]
+        if len(programs) != 1:
+            raise ValueError(f"Expected one .pte directly in {model}, found {len(programs)}; specify the file instead")
+        model = programs[0]
+    if model.suffix != ".pte" or not model.is_file() or not model.stat().st_size:
+        raise ValueError(f"Expected a non-empty local .pte file: {model}")
+    if sys.platform == "linux":
+        data = model.with_name("aoti_cuda_blob.ptd")
+        if not data.is_file() or not data.stat().st_size:
+            raise ValueError(f"CUDA export requires a non-empty {data} beside the PTE")
+    return model
 
+
+def run(output: Path, model: Path) -> None:
+    import muse_inference
+
+    model = check_model(model)
     if not Path(muse_inference.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()):
         raise RuntimeError("Install the built wheel first; do not use an editable installation.")
     output.mkdir(parents=True, exist_ok=True)
@@ -30,14 +48,8 @@ def run(output: Path, model: Path | None = None) -> None:
         env = os.environ.copy()
         for name in ("PYTHONPATH", "PYTHONHOME"):
             env.pop(name, None)
-        # Preserve cached weights, but never change the runner owner's selected model.
-        env.update(HOME=str(home), HF_HUB_CACHE=HF_HUB_CACHE, NO_COLOR="1")
+        env.update(HOME=str(home), NO_COLOR="1")
         command = [sys.executable, "-I", "-m", "muse_inference.cli"]
-        if model is None:
-            subprocess.run([*command, "pull", "glimmer_1_0"], cwd=home, env=env, check=True, timeout=1200)
-        else:
-            # HF snapshot filenames identify the PTE and locate its companion files.
-            model = model.expanduser().absolute()
         with socket.socket() as available:
             available.bind(("127.0.0.1", 0))
             port = available.getsockname()[1]
@@ -45,7 +57,7 @@ def run(output: Path, model: Path | None = None) -> None:
         log_path = output / "server.log"
         with log_path.open("w") as log:
             server = subprocess.Popen(
-                [*command, "serve", *(["--model", str(model)] if model is not None else []), "--host", "127.0.0.1", "--port", str(port),
+                [*command, "serve", "--model", str(model), "--host", "127.0.0.1", "--port", str(port),
                  "--context", "4096", "--concurrency", "4", "--prefix-cache-entries", "8",
                  "--prefix-checkpoint-prompt-end", "every"],
                 cwd=home, env=env, stdout=log, stderr=subprocess.STDOUT,
@@ -99,8 +111,15 @@ def run(output: Path, model: Path | None = None) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("reports/live"))
-    parser.add_argument("--model", type=Path, help="Use a local export instead of pulling a model")
+    parser.add_argument("--model", required=True, type=Path, help="absolute path to a local .pte or export directory")
+    parser.add_argument("--check-model-only", action="store_true", help="validate the local export before building the wheel")
     args = parser.parse_args()
+    if args.check_model_only:
+        try:
+            print(check_model(args.model))
+        except ValueError as error:
+            parser.error(str(error))
+        raise SystemExit(0)
 
     def interrupt(_signum, _frame):
         raise KeyboardInterrupt

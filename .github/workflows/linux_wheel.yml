@@ -37,14 +37,12 @@ jobs:
           python-version: '3.11'
           activate-environment: true
           enable-cache: false
-      - name: Build CUDA 13.2 wheel
+      - name: Check local CUDA smoke model
         env:
           MUSE_INFERENCE_MODEL_PATH: ${{ inputs.model-path }}
+        run: python packaging/smoke_wheel.py --check-model-only --model "$MUSE_INFERENCE_MODEL_PATH"
+      - name: Build CUDA 13.2 wheel
         run: |
-          if [[ "$MUSE_INFERENCE_MODEL_PATH" != /* ]]; then
-            echo '::error::Supply an absolute CUDA model path or set the MUSE_INFERENCE_CUDA_MODEL_PATH repository variable for tagged releases.'
-            exit 1
-          fi
           export PATH="$CUDA_HOME/bin:$PATH"
           nvcc --version
           uv pip install build auditwheel==6.8.2 patchelf==0.19.3.0
