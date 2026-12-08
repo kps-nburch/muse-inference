@@ -43,6 +43,7 @@ jobs:
         run: python packaging/smoke_wheel.py --check-model-only --model "$MUSE_INFERENCE_MODEL_PATH"
       - name: Build wheel
         run: |
+          source .github/scripts/native-build-cache.sh
           uv pip install build
           python -m build --wheel
       - name: Record platform artifact

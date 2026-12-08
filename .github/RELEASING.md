@@ -102,8 +102,14 @@ runs. No dispatch, retry, tag, or promotion needs a new runner label.
 Configure the **listener's environment** before starting it: on the M2 set
 `DEVELOPER_DIR` to the full Xcode installation with Metal. On the A100 set
 `CUDA_HOME`/`PATH` for CUDA 13.2, `MUSE_INFERENCE_CXX_RUNTIME_DIR` if the
-system C++ runtime is too old, and `TMPDIR` on a volume with space for a clean
-build. Keep any required outbound proxy, with both `no_proxy` and `NO_PROXY`
+system C++ runtime is too old, and `TMPDIR` on an executable volume with space
+for a clean build. Both release workflows set `MUSE_INFERENCE_BUILD_CACHE` to
+a fresh private directory under `TMPDIR` (or `RUNNER_TEMP` when unset) and
+remove it when the build step exits, including on failure. Existing local
+build caches and model weights are not used as cleanup targets. If the runner
+is forcibly killed or loses power, an orphaned `muse-inference-build.*`
+directory can remain; remove it only after confirming no build owns it.
+Keep any required outbound proxy, with both `no_proxy` and `NO_PROXY`
 including `localhost,127.0.0.1,::1`. Labels route jobs; they do not install or
 validate the hardware or toolchain.
 
@@ -326,9 +332,11 @@ prerequisites for a GitHub-only release. Use a tag that contains this workflow.
 Approve the `pypi` deployment for the promotion run. It verifies the published
 GitHub wheels, checksums and GitHub build attestations against the tag, then
 publishes those bytes without rebuilding or starting a CUDA runner. On retry,
-identical PyPI files are reused; conflicting files fail the run. The job verifies
-the files downloaded back from PyPI. A failed promotion does not change the
-GitHub Release.
+existing files must be unyanked and match both the GitHub wheel bytes and the
+signing identity of this exact tagged `wheel.yml` workflow. A yanked file or
+provenance mismatch stops the retry before any missing wheel is uploaded.
+The same checks apply to the public files read back after upload. A failed
+promotion does not change the GitHub Release.
 
 ## Failure and retry
 

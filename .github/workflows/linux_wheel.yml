@@ -44,6 +44,7 @@ jobs:
         run: python packaging/smoke_wheel.py --check-model-only --model "$MUSE_INFERENCE_MODEL_PATH"
       - name: Build CUDA 13.2 wheel
         run: |
+          source .github/scripts/native-build-cache.sh
           export PATH="$CUDA_HOME/bin:$PATH"
           nvcc --version
           uv pip install build auditwheel==6.8.2 patchelf==0.19.3.0

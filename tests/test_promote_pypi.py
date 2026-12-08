@@ -1,5 +1,6 @@
 """Exercise promotion against in-memory GitHub and PyPI, never real publishers."""
 
+import base64
 import hashlib
 import io
 import json
@@ -22,6 +23,14 @@ COMMIT, PIN = "a" * 40, "b" * 40
 INDEX = f"https://pypi.org/pypi/muse-inference/{VERSION}/json"
 TAGS = {"mac": "py3-none-macosx_26_0_arm64", "linux": "py3-none-manylinux_2_34_x86_64"}
 NAMES = {p: f"muse_inference-{VERSION}-{tag}.whl" for p, tag in TAGS.items()}
+PUBLISH = "https://docs.pypi.org/attestations/publish/v1"
+
+
+def hosted_provenance(identity=WORKFLOW, predicate_type=PUBLISH):
+    statement = json.dumps({"predicateType": predicate_type}).encode()
+    attestation = {"envelope": {"statement": base64.b64encode(statement).decode()}, "mock_signer": identity}
+    return {"version": 1, "attestation_bundles": [{"publisher": {"kind": "GitHub", "repository": REPO},
+                                                  "attestations": [attestation]}]}
 
 
 def wheel_bytes(platform, *, version=VERSION, pin=PIN):
@@ -46,6 +55,7 @@ class Registries:
         self.pypi = {}  # Uploaded bytes, separate from the source assets.
         self.listings = []  # Optional index responses, in order, before the actual listing.
         self.served_bytes = {}  # Simulate CDN corruption independent of the index hash.
+        self.provenance = {name: hosted_provenance() for name in NAMES.values()}
         self.events = []
         self.fail_on = None
 
@@ -82,9 +92,17 @@ class Registries:
                 self.record("sign", wheel.name)
                 Path(f"{wheel}.publish.attestation").write_text("mock signature")
             elif args[3:-1] == ("verify", "attestation", "--identity", f"https://github.com/{WORKFLOW}"):
-                self.record("signature", wheel.name)
+                sidecar = Path(f"{wheel}.publish.attestation").read_text()
+                if sidecar == "mock signature":
+                    self.record("signature", wheel.name)
+                else:
+                    self.record("public signer", wheel.name)
+                    if json.loads(sidecar)["mock_signer"] != WORKFLOW:
+                        raise subprocess.CalledProcessError(1, args)
             else:
-                assert args[3:-1] == ("verify", "pypi", "--repository", f"https://github.com/{REPO}")
+                assert args[3:-2] == ("verify", "pypi", "--repository", f"https://github.com/{REPO}",
+                                      "--provenance-file")
+                assert json.loads(Path(args[-2]).read_bytes()) == self.provenance[wheel.name]
                 assert wheel.read_bytes() == self.pypi[wheel.name]
                 self.record("provenance", wheel.name)
         elif args[:2] == ("uv", "publish"):
@@ -101,7 +119,7 @@ class Registries:
     def entry(self, name):
         data = self.pypi[name]
         return {"filename": name, "size": len(data), "digests": {"sha256": hashlib.sha256(data).hexdigest()},
-                "url": f"https://files.pythonhosted.org/packages/{name}"}
+                "url": f"https://files.pythonhosted.org/packages/{name}", "yanked": False, "yanked_reason": None}
 
     def urlopen(self, url, *, timeout):
         if url == INDEX:
@@ -109,7 +127,13 @@ class Registries:
             rows = self.listings.pop(0) if self.listings else [self.entry(n) for n in self.pypi]
             if rows is None:
                 raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
-            return io.BytesIO(json.dumps({"urls": rows}).encode())
+            listing = rows if isinstance(rows, dict) else {"info": {"yanked": False}, "urls": rows}
+            return io.BytesIO(json.dumps(listing).encode())
+        if url.endswith("/provenance"):
+            name = url.split("/")[-2]
+            assert url == f"https://pypi.org/integrity/muse-inference/{VERSION}/{name}/provenance"
+            self.record("integrity", name)
+            return io.BytesIO(json.dumps(self.provenance[name]).encode())
         name = url.rsplit("/", 1)[-1]
         assert url == self.entry(name)["url"]
         self.record("read", name)
@@ -210,13 +234,13 @@ def test_promote_exact_wheels_and_verify_all_public_bytes(promotion, already):
     module.main()
     expected = [("view",), ("download",), *[("builder", n) for n in NAMES.values()], ("index",)]
     for name in existing:
-        expected.extend([("read", name), ("provenance", name)])
+        expected.extend([("read", name), ("integrity", name), ("provenance", name), ("public signer", name)])
     for name in missing:
         expected.extend([("sign", name), ("signature", name), ("upload", name)])
     if missing:
         expected.extend([("index",), ("wait", 10), ("index",)])
         for name in [*existing, *missing]:
-            expected.extend([("read", name), ("provenance", name)])
+            expected.extend([("read", name), ("integrity", name), ("provenance", name), ("public signer", name)])
     assert fake.events == expected
     assert fake.pypi == {n: fake.assets[n] for n in NAMES.values()}
 
@@ -263,6 +287,71 @@ def test_post_upload_readback_fails_closed_without_republishing(promotion, damag
     assert [e[1] for e in fake.events if e[0] == "upload"] == list(NAMES.values())
     if damage == "index timeout":
         assert fake.events.count(("wait", 10)) == module.INDEX_ATTEMPTS - 1
+
+
+@pytest.mark.parametrize("phase", ["partial retry", "complete retry", "post-upload"])
+@pytest.mark.parametrize("scope", ["release", "file"])
+def test_yanked_release_never_counts_as_promoted(promotion, phase, scope):
+    module, fake = promotion
+    names = [NAMES["linux"]] if phase == "partial retry" else list(NAMES.values())
+    fake.pypi = {name: fake.assets[name] for name in names}
+    listing = {"info": {"yanked": False}, "urls": [fake.entry(name) for name in names]}
+    row = listing["info"] if scope == "release" else listing["urls"][-1]
+    row.update(yanked=True, yanked_reason="withdrawn by maintainer")
+    fake.listings = [listing]
+    if phase == "post-upload":
+        fake.pypi.clear()
+        fake.listings.insert(0, None)
+    with pytest.raises(ValueError, match="yanked: withdrawn by maintainer"):
+        module.main()
+    writes = [e for e in fake.events if e[0] in {"sign", "upload"}]
+    assert writes == ([(action, n) for n in names for action in ("sign", "upload")]
+                      if phase == "post-upload" else [])
+    assert not any(e[0] == "read" for e in fake.events)
+
+
+@pytest.mark.parametrize("flag", [None, "false"])
+def test_unknown_file_yank_status_fails_closed(promotion, flag):
+    module, fake = promotion
+    name = NAMES["linux"]
+    fake.pypi[name] = fake.assets[name]
+    row = fake.entry(name)
+    if flag is None:
+        del row["yanked"]
+    else:
+        row["yanked"] = flag
+    fake.listings = [[row]]
+    with pytest.raises(ValueError, match="no valid yanked status"):
+        module.main()
+    assert not any(e[0] in {"sign", "upload"} for e in fake.events)
+
+
+@pytest.mark.parametrize("post_upload", [False, True])
+@pytest.mark.parametrize("damage", ["other workflow", "other tag", "only build attestation", "no bundles"])
+def test_require_tagged_publish_attestation_from_index(promotion, post_upload, damage):
+    module, fake = promotion
+    name = NAMES["linux"]
+    if not post_upload:
+        fake.pypi[name] = fake.assets[name]
+    if damage == "other workflow":
+        fake.provenance[name] = hosted_provenance(WORKFLOW.replace("wheel.yml", "other.yml"))
+    elif damage == "other tag":
+        fake.provenance[name] = hosted_provenance(WORKFLOW.replace(TAG, "v1.0"))
+    elif damage == "only build attestation":
+        fake.provenance[name] = hosted_provenance(predicate_type="https://slsa.dev/provenance/v1")
+    else:
+        fake.provenance[name]["attestation_bundles"] = []
+    if damage.startswith("other"):
+        with pytest.raises(subprocess.CalledProcessError):
+            module.main()
+        assert ("public signer", name) in fake.events
+    else:
+        with pytest.raises(ValueError, match="No PyPI publish attestation"):
+            module.main()
+    assert ("provenance", name) in fake.events  # Repository verification alone succeeded.
+    writes = [e for e in fake.events if e[0] in {"sign", "upload"}]
+    assert writes == ([(action, n) for n in NAMES.values() for action in ("sign", "upload")]
+                      if post_upload else [])
 
 
 def test_failed_local_signature_verification_never_uploads(promotion):

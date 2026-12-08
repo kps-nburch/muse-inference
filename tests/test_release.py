@@ -299,6 +299,7 @@ def test_workflow_requires_all_tests_before_publish():
         check = next(s for s in build_steps if "--check-model-only" in s.get("run", ""))
         build = next(s for s in build_steps if "python -m build --wheel" in s.get("run", ""))
         assert build_steps.index(check) < build_steps.index(build)
+        assert build["run"].splitlines()[0] == "source .github/scripts/native-build-cache.sh"
         smoke = next(s for s in reusable["jobs"]["test"]["steps"] if "packaging/smoke_wheel.py" in s.get("run", ""))
         for step in (check, smoke):
             assert step["env"]["MUSE_INFERENCE_MODEL_PATH"] == "${{ inputs.model-path }}"

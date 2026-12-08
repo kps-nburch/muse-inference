@@ -155,7 +155,7 @@ def main(*, editable: bool = False) -> None:
     key = hashlib.sha256(
         f"clean-worker:{target}:{source}:{source_id}:{minimum}:{sys.version_info[:2]}:{torch.__version__ if cuda else 'mlx'}:{os.environ.get('TORCH_CUDA_ARCH_LIST', '')}{cuda_cache_key}".encode()
     ).hexdigest()[:16]
-    # A temporary release runner supplies its own cache directory for cleanup.
+    # Release builds supply a private scratch cache; local builds stay incremental.
     cache = os.environ.get(
         "MUSE_INFERENCE_BUILD_CACHE",
         Path.home()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import shutil
@@ -45,28 +46,70 @@ def github_wheels(directory: Path, context: dict, repo: str) -> dict:
     return {w["filename"]: w for w in wheels}
 
 
+def require_not_yanked(metadata: dict, label: str) -> None:
+    if metadata.get("yanked") is True:
+        raise ValueError(f"PyPI {label} is yanked: {metadata.get('yanked_reason') or 'no reason provided'}")
+    if metadata.get("yanked") is not False:
+        raise ValueError(f"PyPI {label} has no valid yanked status")
+
+
 def published_files(version: str, wheels: dict) -> dict:
     """Reject anything unexpected or conflicting, even if other files are still missing."""
     url = f"https://pypi.org/pypi/muse-inference/{version}/json"
     try:
         with urllib.request.urlopen(url, timeout=30) as response:
-            entries = json.load(response)["urls"]
+            listing = json.load(response)
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return {}
         raise
+    require_not_yanked(listing["info"], f"release {version}")
     published = {}
-    for entry in entries:
+    for entry in listing["urls"]:
         name = entry["filename"]
         if name not in wheels or name in published:
             raise ValueError(f"Unexpected or duplicate PyPI file: {name}")
+        require_not_yanked(entry, name)
         if entry["digests"]["sha256"] != wheels[name]["sha256"] or entry["size"] != wheels[name]["size"]:
             raise ValueError(f"PyPI already has different bytes for {name}; use a new version")
         published[name] = entry
     return published
 
 
-def verify_pypi_file(entry: dict, remote: dict, repo: str) -> None:
+def verify_tagged_attestation(wheel: Path, workflow_ref: str) -> None:
+    release.command(
+        sys.executable, "-m", "pypi_attestations", "verify", "attestation",
+        "--identity", f"https://github.com/{workflow_ref}", str(wheel),
+    )
+
+
+def verify_pypi_provenance(wheel: Path, version: str, repo: str, workflow_ref: str) -> None:
+    # Verify one PyPI Integrity API response against both policies. `verify pypi` checks
+    # the repository and Trusted Publisher; it does not pin the workflow or tag.
+    url = f"https://pypi.org/integrity/muse-inference/{version}/{wheel.name}/provenance"
+    provenance_file = wheel.parent / "provenance.json"
+    with urllib.request.urlopen(url, timeout=30) as response:
+        provenance_file.write_bytes(response.read())
+    release.command(
+        sys.executable, "-m", "pypi_attestations", "verify", "pypi",
+        "--repository", f"https://github.com/{repo}", "--provenance-file", str(provenance_file), str(wheel),
+    )
+    # Only a PyPI Publish predicate counts, not a valid build attestation for the same bytes.
+    # The CLI above verified these signed statements; verify their signer against our tag too.
+    found = False
+    for bundle in json.loads(provenance_file.read_bytes())["attestation_bundles"]:
+        for attestation in bundle["attestations"]:
+            statement = json.loads(base64.b64decode(attestation["envelope"]["statement"], validate=True))
+            if statement["predicateType"] != "https://docs.pypi.org/attestations/publish/v1":
+                continue
+            Path(f"{wheel}.publish.attestation").write_text(json.dumps(attestation))
+            verify_tagged_attestation(wheel, workflow_ref)
+            found = True
+    if not found:
+        raise ValueError(f"No PyPI publish attestation for {wheel.name}")
+
+
+def verify_pypi_file(entry: dict, remote: dict, version: str, repo: str, workflow_ref: str) -> None:
     url = urlsplit(remote["url"])
     if (url.scheme, url.netloc) != ("https", "files.pythonhosted.org"):
         raise ValueError(f"Unexpected PyPI file URL for {entry['filename']}")
@@ -77,18 +120,12 @@ def verify_pypi_file(entry: dict, remote: dict, repo: str) -> None:
             shutil.copyfileobj(response, output)
         if wheel.stat().st_size != entry["size"] or release.digest(wheel) != entry["sha256"]:
             raise ValueError(f"Downloaded PyPI wheel differs from the GitHub Release: {wheel.name}")
-        release.command(
-            sys.executable, "-m", "pypi_attestations", "verify", "pypi",
-            "--repository", f"https://github.com/{repo}", str(wheel),
-        )
+        verify_pypi_provenance(wheel, version, repo, workflow_ref)
 
 
 def publish(wheel: Path, workflow_ref: str) -> None:
     release.command(sys.executable, "-m", "pypi_attestations", "sign", str(wheel))
-    release.command(
-        sys.executable, "-m", "pypi_attestations", "verify", "attestation",
-        "--identity", f"https://github.com/{workflow_ref}", str(wheel),
-    )
+    verify_tagged_attestation(wheel, workflow_ref)
     release.command(
         "uv", "publish", "--trusted-publishing", "always", "--publish-url", "https://upload.pypi.org/legacy/",
         str(wheel), f"{wheel}.publish.attestation",
@@ -112,7 +149,7 @@ def main() -> None:
         existing = published_files(version, wheels)
         # Complete the read-only preflight before even signing the first missing wheel.
         for name, remote in existing.items():
-            verify_pypi_file(wheels[name], remote, repo)
+            verify_pypi_file(wheels[name], remote, version, repo, workflow_ref)
         if existing.keys() == wheels.keys():
             print(f"PyPI {version} already contains the complete, verified GitHub Release")
             return
@@ -125,7 +162,7 @@ def main() -> None:
             public = published_files(version, wheels)
             if public.keys() == wheels.keys():
                 for name, remote in public.items():
-                    verify_pypi_file(wheels[name], remote, repo)
+                    verify_pypi_file(wheels[name], remote, version, repo, workflow_ref)
                 print(f"Verified all {len(wheels)} GitHub Release wheels on PyPI {version}")
                 return
             if attempt + 1 < INDEX_ATTEMPTS:
