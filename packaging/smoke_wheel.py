@@ -49,6 +49,10 @@ def run(output: Path, model: Path) -> None:
         for name in ("PYTHONPATH", "PYTHONHOME"):
             env.pop(name, None)
         env.update(HOME=str(home), NO_COLOR="1")
+        # The live client talks to our loopback server, never to an outbound HTTP proxy.
+        env["NO_PROXY"] = env["no_proxy"] = ",".join(filter(None, (
+            env.get("no_proxy"), env.get("NO_PROXY"), "localhost,127.0.0.1,::1",
+        )))
         command = [sys.executable, "-I", "-m", "muse_inference.cli"]
         with socket.socket() as available:
             available.bind(("127.0.0.1", 0))

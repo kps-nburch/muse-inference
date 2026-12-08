@@ -205,6 +205,10 @@ HTTPServer(("127.0.0.1", int(sys.argv[-1])), Handler).serve_forever()
             OPENAI_API_KEY="existing-openai-key",
             OPENAI_BASE_URL="https://openai.example.invalid/v1",
         )
+        # The fixture clients call a server on this machine. Keep outbound proxy settings intact.
+        env["NO_PROXY"] = env["no_proxy"] = ",".join(filter(None, (
+            env.get("no_proxy"), env.get("NO_PROXY"), "localhost,127.0.0.1,::1",
+        )))
         proc = subprocess.Popen(
             [
                 sys.executable,

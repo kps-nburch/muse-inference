@@ -857,6 +857,7 @@ def local_models(cached_export, monkeypatch):
     monkeypatch.setattr(model_catalog, "resource_path", lambda _: catalog)
     monkeypatch.setattr(download.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(download.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(download.platform, "mac_ver", lambda: ("26.2", (), "arm64"))
     cache.solo, cache.solo_blob = cache.add("solo/model.pte", "solo")
     cache.vision, _ = cache.add("vision/model.pte", "vision")
     cache.positions, _ = cache.add("vision/pos_embed.bin", "positions")

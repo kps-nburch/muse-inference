@@ -29,8 +29,16 @@ def test_wheel_smoke_passes_snapshot_filename_to_server(tmp_path, monkeypatch):
     checkpoint.with_name("aoti_cuda_blob.ptd").write_bytes(b"test weights")
     monkeypatch.setattr(muse_inference, "__file__", str(Path(sys.prefix) / "muse_inference/__init__.py"))
 
+    monkeypatch.setenv("http_proxy", "http://proxy.invalid:8080")
+    monkeypatch.setenv("no_proxy", "lower.example")
+    monkeypatch.setenv("NO_PROXY", "upper.example")
+
     def inspect_launch(command, **kwargs):
         assert Path(command[command.index("--model") + 1]) == checkpoint
+        env = kwargs["env"]
+        assert env["http_proxy"] == "http://proxy.invalid:8080"
+        assert env["NO_PROXY"] == env["no_proxy"]
+        assert set(env["no_proxy"].split(",")) == {"lower.example", "upper.example", "127.0.0.1", "localhost", "::1"}
         raise RuntimeError("checked server command")
 
     monkeypatch.setattr(subprocess, "Popen", inspect_launch)
