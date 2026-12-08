@@ -38,6 +38,20 @@ def gcc_runtime_notices(openmp: bool, share: Path = Path("/usr/share")) -> list[
     return [f"--- GNU runtime ({components})/{path.name} ---\n\n{path.read_text()}\n" for path in files]
 
 
+def _inject_serving_factories(source: str) -> str:
+    """Expose per-app constructors in the pinned bootstrap without forking its worker lifecycle."""
+    for old, new in (
+        ("def build_app_from_args(args):", "def build_app_from_args(args, *, template_factory=ChatTemplate, "
+         "chat_factory=legacy.MuseGlimmerServingChat):"),
+        ("    template = ChatTemplate(\n", "    template = template_factory(\n"),
+        ("                yield legacy.MuseGlimmerServingChat(\n", "                yield chat_factory(\n"),
+    ):
+        if source.count(old) != 1:
+            raise ValueError(f"ExecuTorch serve_batching.py changed; review serving factory integration: {old.strip()}")
+        source = source.replace(old, new)
+    return source
+
+
 def stage(source: Path, worker_dir: Path, *, editable: bool = False) -> None:
     # Validate the entire replacement before touching an existing editable install.
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=PACKAGE) as temporary:
@@ -99,6 +113,8 @@ def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool) -> 
             text = path.read_text()
             for old, new in REWRITES.items():
                 text = text.replace(old, new)
+            if destination == "glimmer" and relative == Path("serve_batching.py"):
+                text = _inject_serving_factories(text)
             if path.suffix == ".py":
                 tree = ast.parse(text)
                 for node in ast.walk(tree):

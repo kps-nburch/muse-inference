@@ -101,7 +101,7 @@ class ModelCatalog:
     aliases: dict[str, str]
 
     def serving_ids(self) -> set[str]:
-        ids = {model.serving.model_id or name for name, model in self.models.items()}
+        ids = {model.serving.model_id or name for name, model in self.models.items() if model.variants}
         for model in self.models.values():
             for locations in model.variants.values():
                 ids.update(source.model_id for source in locations.values() if source.model_id)
@@ -110,7 +110,7 @@ class ModelCatalog:
     def resolve(self, name: str) -> str:
         canonical = self.aliases.get(name, name)
         if canonical not in self.models:
-            names = ", ".join(sorted(self.models))
+            names = ", ".join(sorted(key for key, model in self.models.items() if model.variants))
             raise ValueError(f"Unknown model {name!r}. Available models: {names}.")
         return canonical
 

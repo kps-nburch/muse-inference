@@ -37,6 +37,16 @@ muse-inference serve
 
 This opens a server at `http://127.0.0.1:8000`. Press **Ctrl+C** to stop it.
 
+> **Temporary — remove before the Glimmer 1.5 release:** The example below is for testing local release candidates.
+
+For a local release-candidate `.pte`, you can choose the tokenizer folder directly:
+
+```sh
+muse-inference serve --model /path/to/rc.pte --tokenizer tokenizers/glimmer_1_5
+```
+
+Use an absolute folder path for a tokenizer outside the package. Relative tokenizer paths refer to bundled resources. The server renders with that folder’s chat template; the bundled `glimmer_1_0` keeps its original serving template for compatibility. With the 1.5 template, `reasoning_effort` accepts `low`, `medium`, `high`, and `xhigh` (default).
+
 <details>
 <summary>Install from source</summary>
 

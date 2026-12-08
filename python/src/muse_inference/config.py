@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .resources import resource_path
 
-ReasoningEffort = Literal["low", "medium", "high"]
+ReasoningEffort = Literal["low", "medium", "high", "xhigh"]
 
 
 class Settings(BaseModel):

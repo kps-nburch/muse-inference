@@ -194,6 +194,54 @@ def test_backend_tables_and_override_precedence(tmp_path, monkeypatch, system, c
     assert load_settings({"context": 2048}, path).context == 2048
 
 
+@pytest.mark.parametrize("bundled", [False, True])
+def test_serve_tokenizer_flag_overrides_config_for_worker_and_formatter(tmp_path, monkeypatch, bundled):
+    from muse_inference import runtime
+    from muse_inference.resources import resource_path
+
+    model = tmp_path / "rc.pte"
+    model.touch()
+    model.with_name("aoti_cuda_blob.ptd").touch()
+    config = tmp_path / "rc.toml"
+    config.write_text('tokenizer="tokenizers/glimmer_1_0"\n')
+    external = tmp_path / "RC tokenizer"
+    external.mkdir()
+    (external / "tokenizer.json").touch()
+    value = "tokenizers/glimmer_1_5" if bundled else str(external)
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve", "--config", str(config), "--model", str(model), "--tokenizer", value]) == 0
+    options = runtime.server_options(*serve.call_args.args)
+    assert options[options.index("--hf-tokenizer") + 1] == str(resource_path(value))
+    assert options[options.index("--tokenizer-path") + 1] == str(resource_path(value) / "tokenizer.json")
+
+
+def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_path, monkeypatch):
+    from muse_inference import download, launch
+    from muse_inference.resources import resource_path
+
+    model = tmp_path / "selected.pte"
+    model.touch()
+    script = tmp_path / "run.py"
+    script.touch()
+    pulled = Mock(path=model)
+    pulled.model_dump.return_value = {"tokenizer": "tokenizers/glimmer_1_0"}
+    monkeypatch.setattr(download, "default_model", lambda: pulled)
+    monkeypatch.setattr(launch, "reusable_server", Mock(side_effect=AssertionError("tokenizer cannot be verified")))
+    start = Mock(return_value=0)
+    monkeypatch.setattr(launch, "launch_script", start)
+    assert main(["serve", "--tokenizer", "tokenizers/glimmer_1_5", str(script)]) == 0
+    chosen, settings, *_ = start.call_args.args
+    assert chosen == model and settings.tokenizer == str(resource_path("tokenizers/glimmer_1_5"))
+
+
+def test_invalid_tokenizer_flag_explains_directory_requirement(tmp_path, capsys):
+    with pytest.raises(SystemExit) as error:
+        main(["serve", "--tokenizer", str(tmp_path)])
+    assert error.value.code == 2
+    assert "tokenizer folder containing tokenizer.json" in capsys.readouterr().err
+
+
 def test_explicit_config_is_preserved_and_model_flag_overrides_it(tmp_path):
     path = tmp_path / "config.toml"
     original = '# My settings\nmodel="/models/saved"\nport=8080\n'

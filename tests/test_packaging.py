@@ -131,8 +131,12 @@ assert resource_path('default_config.toml').resolve().is_relative_to(Path(sys.ar
 assert load_settings({}).port == int(sys.argv[2])
 assert resource_path('models.yaml').resolve().is_relative_to(Path(sys.argv[1]))
 assert resource_path('models.yaml').read_bytes() == (Path(sys.argv[3]) / 'models.yaml').read_bytes()
-for original in (Path(sys.argv[3]) / 'tokenizers/glimmer_1_0').iterdir():
-    assert (resource_path('tokenizers/glimmer_1_0') / original.name).read_bytes() == original.read_bytes()
+for version in ('glimmer_1_0', 'glimmer_1_5'):
+    directory = 'tokenizers/' + version
+    bundled = resource_path(directory)
+    assert bundled.resolve().is_relative_to(Path(sys.argv[1]))
+    for name in ('tokenizer.json', 'tokenizer_config.json', 'chat_template.jinja', 'README.md'):
+        assert (bundled / name).read_bytes() == (Path(sys.argv[3]) / directory / name).read_bytes()
 """,
             str(expected_root),
             expected_port,
