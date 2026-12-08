@@ -6,8 +6,16 @@ from pathlib import Path
 
 from . import __version__
 from .config import Settings, config_overrides, load_defaults, load_settings
+from .resources import resource_path
 
 CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
+
+
+def tokenizer_folder(value: str) -> str:
+    folder = resource_path(str(Path(value).expanduser()))
+    if not (folder / "tokenizer.json").is_file():
+        raise argparse.ArgumentTypeError(f"Expected a tokenizer folder containing tokenizer.json: {folder}")
+    return str(folder)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -70,7 +78,7 @@ Run muse-inference pull --help or muse-inference serve --help for options.""",
         "serve", help="Start the local server",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Serve the selected model, or a local model supplied with --model.\n"
-        "Scripts can reuse a running muse-inference server when no model path is specified. A server started for a script\n"
+        "Scripts can reuse a running muse-inference server when neither the model nor the tokenizer is explicitly selected. A server started for a script\n"
         "or client stops when it exits. Stop a standalone server with Ctrl+C.",
         epilog="""Examples:
   muse-inference serve
@@ -86,6 +94,10 @@ by the client on each request.""",
     )
     command.add_argument("--config", type=Path, help="TOML overrides; read only when explicitly supplied")
     command.add_argument("--model", help="Local .pte file or directory containing one .pte; otherwise use the selected model")
+    command.add_argument(
+        "--tokenizer", type=tokenizer_folder, metavar="DIR",
+        help="Tokenizer folder: an absolute path or a bundled path such as tokenizers/glimmer_1_5",
+    )
     targets = command.add_mutually_exclusive_group()
     targets.add_argument("target", nargs="?", help="Client name or path to a Python script")
     targets.add_argument(
@@ -170,7 +182,8 @@ def main(argv: list[str] | None = None) -> int:
         if script is not None:
             from .launch import launch_script, reusable_server
 
-            if settings.model is None and reusable_server(settings, expected_id=values.get("model_id")):
+            # A running server advertises a model ID, not which tokenizer it loaded.
+            if settings.model is None and "tokenizer" not in values and reusable_server(settings, expected_id=values.get("model_id")):
                 return launch_script(None, settings, script, script_args)
         check_platform()
         if settings.model:

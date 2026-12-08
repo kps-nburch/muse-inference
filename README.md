@@ -37,6 +37,14 @@ muse-inference serve
 
 This opens a server at `http://127.0.0.1:8000`. Press **Ctrl+C** to stop it.
 
+For a local release-candidate `.pte`, you can choose the tokenizer folder directly:
+
+```sh
+muse-inference serve --model /path/to/rc.pte --tokenizer tokenizers/glimmer_1_5
+```
+
+Use an absolute folder path for a tokenizer outside the package. Relative tokenizer paths refer to bundled resources, not the current directory.
+
 <details>
 <summary>Install from source</summary>
 
