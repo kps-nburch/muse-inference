@@ -75,4 +75,10 @@ def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_s
     if evict_idle_sessions:
         options.append("--evict-idle-sessions")
     args = serving._parse_args(options)
-    return serving.build_app_from_args(args)
+    # The released 1.0 server used ExecuTorch's patched template (not the HF file).
+    # Keep that exact renderer and normalization only for the bundled 1.0 directory.
+    if Path(args.hf_tokenizer).resolve() == resource_path("tokenizers/glimmer_1_0").resolve():
+        return serving.build_app_from_args(args)
+    from ._glimmer_chat import SelectedTemplate, SelectedTemplateChat
+
+    return serving.build_app_from_args(args, template_factory=SelectedTemplate, chat_factory=SelectedTemplateChat)

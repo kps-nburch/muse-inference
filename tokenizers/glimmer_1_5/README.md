@@ -10,3 +10,5 @@ is `xhigh`. Use this template with 1.5, not with Glimmer 1.0.
 special token IDs, and response parser are shared.
 
 These are tokenizer resources, not model weights or a downloadable checkpoint.
+The template can render a JSON-schema prompt hint. The current HTTP server does
+not implement constrained JSON decoding and rejects `response_format.type=json_schema`.

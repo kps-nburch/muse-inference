@@ -12,7 +12,7 @@ When Glimmer 1.5 is ready, fill in its Metal and CUDA `backends` with tested def
 
 The canonical name is the default OpenAI model ID. Glimmer 1.0 sets `serving.model_id` for existing API clients. A release profile supplies the worker, tokenizer, tool parser and agent reasoning levels. A variant inherits the profile and can override individual fields, including its API ID. An empty `reasoning_efforts` list disables reasoning controls in agent launches.
 
-The shipped adapter in `python/src/muse_inference/glimmer.py` uses the pinned Glimmer worker, chat protocol and export layout. A new checkpoint can reuse that adapter when compatible. A different model family needs its serving implementation packaged and exercised with an installed wheel before it is added to the catalog. Give a changed tokenizer its own directory so a pinned model keeps its original assets.
+The shipped adapter in `python/src/muse_inference/glimmer.py` uses the pinned Glimmer worker, chat protocol and export layout. A new checkpoint can reuse that adapter when compatible. A different model family needs its serving implementation packaged and exercised with an installed wheel before it is added to the catalog. Give a changed tokenizer its own directory so a pinned model keeps its original assets. For a new serving profile, test the OpenAI-compatible endpoint through to the prompt handed to the worker; a direct `AutoTokenizer` render alone does not test the server adapter. The bundled `glimmer_1_0` uses the pinned compatibility renderer. Other tokenizer directories use their own HF template.
 
 ## Workflow ownership
 
