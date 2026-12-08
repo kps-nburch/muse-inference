@@ -7,8 +7,6 @@ is `xhigh`. Use this template with 1.5, not with Glimmer 1.0.
 
 `tokenizer.json` and `tokenizer_config.json` are unchanged copies of the
 [1.0 resources](../glimmer_1_0/README.md). The o200k pre-tokenizer, vocabulary,
-special token IDs, and response parser are shared. Each directory is complete
-so it can be loaded offline with `AutoTokenizer.from_pretrained` without
-resolving paths into another model's directory.
+special token IDs, and response parser are shared.
 
 These are tokenizer resources, not model weights or a downloadable checkpoint.
