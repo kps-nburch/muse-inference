@@ -75,14 +75,28 @@ gh auth refresh --hostname github.com --scopes workflow
 gh auth setup-git
 ```
 
-The runner helper verifies the GitHub runner archive's checksum and registers
-it with a label unique to this workflow run. It supports macOS arm64, Linux
-x86_64 and Linux aarch64. Extra `--label` values declare capabilities; they do
-not install or verify CUDA. Actual GPU validation belongs in the Linux workflow.
-On Linux the helper preserves `CUDA_HOME`, `CUDA_PATH` and `CUDACXX`, adds
-discoverable `nvcc` and `nvidia-smi` directories to `PATH`, and forwards
-`MUSE_INFERENCE_CXX_RUNTIME_DIR` when the build needs a GNU C++ runtime outside
-the compiler's default library directory.
+Register **persistent, repository-scoped** self-hosted runners once. In
+**Settings → Actions → Runners**, add these two custom labels to each runner
+(they are separate labels; keep GitHub's default `self-hosted` label):
+
+| Machine | Custom labels |
+| --- | --- |
+| Apple M2 (Metal builds, tests, and coordination) | `mac`, `M2` |
+| NVIDIA A100 (CUDA builds and tests) | `A100`, `cuda-13_2` |
+
+For a new runner, use the matching archive and setup instructions from GitHub,
+verify its checksum, and pass `--labels mac,M2` or `--labels A100,cuda-13_2`
+to `./config.sh`. For an existing runner, edit its labels in Settings; do not
+register a duplicate. Keep `./run.sh` or the runner service online across
+runs. No dispatch, retry, tag, or promotion needs a new runner label.
+
+Configure the **listener's environment** before starting it: on the M2 set
+`DEVELOPER_DIR` to the full Xcode installation with Metal. On the A100 set
+`CUDA_HOME`/`PATH` for CUDA 13.2, `MUSE_INFERENCE_CXX_RUNTIME_DIR` if the
+system C++ runtime is too old, and `TMPDIR` on a volume with space for a clean
+build. Keep any required outbound proxy, with both `no_proxy` and `NO_PROXY`
+including `localhost,127.0.0.1,::1`. Labels route jobs; they do not install or
+validate the hardware or toolchain.
 
 The generic installed-wheel smoke on both platforms requires an explicitly
 configured runner-local model; it never pulls a default. Supply an absolute
@@ -214,23 +228,15 @@ python packaging/release_runner.py RUN_ID
 ```
 
 This runs enabled platform builds, full tests, live smoke tests, attestations,
-and collection. A branch run cannot publish. Join that
-**same RUN_ID** on the Linux machine, using its capability label:
-
-```sh
-python packaging/release_runner.py RUN_ID --label cuda-13_2
-```
-
-The CUDA runner requires the 13.2 toolkit, a GCC 12+ runtime, and a GPU
-compatible with the published model. Set proxy variables, including localhost
-exclusions in `no_proxy`, before starting the helper when the network requires them.
+and collection. A branch run cannot publish. Both persistent runners pick up
+their jobs automatically; `release_runner.py RUN_ID` only watches the run.
 
 Validate Linux independently with a local export on the runner host:
 
 ```sh
 gh workflow run wheel-linux-cuda.yml --ref YOUR_BRANCH -f model-path=/absolute/path/to/cuda-export
 gh run list --workflow wheel-linux-cuda.yml --branch YOUR_BRANCH
-python packaging/release_runner.py RUN_ID --label cuda-13_2
+python packaging/release_runner.py RUN_ID
 ```
 
 For a tagged release, configure **both** repository Actions variables:
@@ -273,9 +279,9 @@ gh run list --workflow wheel.yml --branch "v${release_version}"
 python packaging/release_runner.py RUN_ID
 ```
 
-Start the Linux runner against that same run. Jobs can begin as
-machines become available, but publication waits for all of them. A permanently
-missing runner leaves the release queued rather than silently dropping a platform.
+Keep both runners online. Jobs can begin as machines become available, but
+publication waits for both platforms to pass. A missing runner leaves its job
+queued rather than silently dropping a platform.
 
 After collection, a required reviewer inspects the artifact summaries and
 approves the **github-release** deployment in GitHub. The publishing job stages
@@ -285,14 +291,9 @@ with the candidate. Only when all three match does it publish the release,
 with a download table in the release notes. `.devN` releases are marked as
 prereleases.
 
-Wait for `Result: success` on the helpers. Each removes its runner registration
-and temporary checkout/build cache. **Ctrl+C on either helper cancels the entire
-shared run.** Registration is temporary, so start helpers again for retries.
-Transient GitHub reads retry with backoff. If status polling remains unavailable,
-the helper keeps its runner online and checks again after 30 seconds; an API
-outage does not cancel active jobs. A permanent monitoring error stops that
-helper without cancelling the shared run; fix authentication/access and restart
-it. An unexpectedly exited runner still cancels the run.
+You can watch from any authenticated checkout with `gh run watch RUN_ID --exit-status`
+(or the `release_runner.py` wrapper). Stopping the watcher does not cancel the
+run or remove either runner. To cancel intentionally, use `gh run cancel RUN_ID`.
 
 ## Optional: publish those same wheels to PyPI
 
@@ -328,8 +329,8 @@ gh run rerun RUN_ID --failed
 python packaging/release_runner.py RUN_ID
 ```
 
-Restart the Linux helper too if it is needed. Successful jobs/artifacts are
-reused by `--failed`; do not mix artifacts from different runs or commits.
+Retries reuse successful jobs and artifacts on the same persistent runners;
+do not mix artifacts from different runs or commits.
 Reports remain in `test-results-<platform>-<python>` Actions artifacts. The live
 smoke covers tools (including reversed parallel results), parallel child sessions,
 prefix reuse, streaming/disconnect recovery and multi-turn isolation.

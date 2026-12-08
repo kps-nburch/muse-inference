@@ -23,8 +23,8 @@ def release(tmp_path, monkeypatch):
     (project / ".github").mkdir(parents=True)
     (project / "pyproject.toml").write_text('[project]\nversion = "1.2.0.dev1"\n')
     entries = {
-        "darwin-arm64": {"runner": ["self-hosted", "macOS", "ARM64"], "workflow": "mac_wheel.yml", "wheel_tag": "py3-none-macosx_26_0_arm64", "description": "Metal", "requirements": "macOS 26.2+"},
-        "linux-x86_64-cuda-13_2": {"runner": ["self-hosted", "Linux", "X64", "cuda-13_2"], "workflow": "linux_wheel.yml", "wheel_tag": "py3-none-manylinux_2_28_x86_64", "description": "CUDA fixture", "requirements": "Linux fixture"},
+        "darwin-arm64": {"runner": ["self-hosted", "mac", "M2"], "workflow": "mac_wheel.yml", "wheel_tag": "py3-none-macosx_26_0_arm64", "description": "Metal", "requirements": "macOS 26.2+"},
+        "linux-x86_64-cuda-13_2": {"runner": ["self-hosted", "A100", "cuda-13_2"], "workflow": "linux_wheel.yml", "wheel_tag": "py3-none-manylinux_2_28_x86_64", "description": "CUDA fixture", "requirements": "Linux fixture"},
     }
     (project / ".github/release-platforms.json").write_text(json.dumps(entries))
     monkeypatch.setattr(module, "ROOT", project)
@@ -223,6 +223,23 @@ def test_no_publication_from_branch(release, monkeypatch):
     (candidate / "release.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="matching version tag"):
         module.github_release(candidate)
+
+
+def test_release_jobs_use_stable_hardware_labels():
+    import yaml
+
+    platforms = json.loads((ROOT / ".github/release-platforms.json").read_text())
+    mac = ["self-hosted", "mac", "M2"]
+    cuda = ["self-hosted", "A100", "cuda-13_2"]
+    for platform, expected in (("darwin-arm64", mac), ("linux-x86_64-cuda-13_2", cuda)):
+        entry = platforms[platform]
+        assert entry["runner"] == expected
+        workflow = yaml.load((ROOT / ".github/workflows" / entry["workflow"]).read_text(), Loader=yaml.BaseLoader)
+        assert all(job["runs-on"] == expected for job in workflow["jobs"].values())
+    coordinator = yaml.load((ROOT / ".github/workflows/wheel.yml").read_text(), Loader=yaml.BaseLoader)
+    for job in coordinator["jobs"].values():
+        if "uses" not in job:  # Reusable workflows choose their own runners.
+            assert job["runs-on"] == mac
 
 
 def test_workflow_requires_all_tests_before_publish():

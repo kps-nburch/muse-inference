@@ -1,13 +1,13 @@
 {
   "darwin-arm64": {
-    "runner": ["self-hosted", "macOS", "ARM64"],
+    "runner": ["self-hosted", "mac", "M2"],
     "workflow": "mac_wheel.yml",
     "wheel_tag": "py3-none-macosx_26_0_arm64",
     "description": "Apple Silicon, Metal",
     "requirements": "macOS 26.2+, Python 3.11+"
   },
   "linux-x86_64-cuda-13_2": {
-    "runner": ["self-hosted", "Linux", "X64", "cuda-13_2"],
+    "runner": ["self-hosted", "A100", "cuda-13_2"],
     "workflow": "linux_wheel.yml",
     "wheel_tag": "py3-none-manylinux_2_34_x86_64",
     "description": "NVIDIA CUDA 13.2",
