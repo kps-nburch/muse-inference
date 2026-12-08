@@ -324,6 +324,37 @@ def test_release_plan_needs_two_absolute_smoke_paths(metal, cuda, allowed):
     assert (result.returncode == 0) is allowed
 
 
+@pytest.mark.parametrize(("destination", "visibility", "reviewers", "ref", "allowed"), [
+    ("github-release", "private", "absent", "refs/tags/v1.2", True),
+    ("github-release", "public", "false", "refs/tags/v1.2", False),
+    ("github-release", "internal", "false", "refs/tags/v1.2", False),
+    ("github-release", "unknown", "false", "refs/tags/v1.2", False),
+    ("github-release", "public", "true", "refs/tags/v1.2", True),
+    ("pypi", "private", "false", "refs/tags/v1.2", False),
+    ("pypi", "private", "true", "refs/tags/v1.2", True),
+    ("pypi", "private", "true", "refs/heads/main", False),
+    ("github-release", "private", "true", "refs/heads/main", False),
+])
+def test_publication_review_policy(tmp_path, destination, visibility, reviewers, ref, allowed):
+    import yaml
+
+    workflow = yaml.load((ROOT / ".github/workflows/wheel.yml").read_text(), Loader=yaml.BaseLoader)
+    step = next(s for s in workflow["jobs"]["plan"]["steps"] if "environments/$RELEASE_ENVIRONMENT" in s.get("run", ""))
+    gh = tmp_path / "gh"
+    gh.write_text('''#!/bin/sh
+case "$2" in
+    repos/owner/repo) [ "$VISIBILITY" != unknown ] || exit 1; echo "$VISIBILITY" ;;
+    repos/owner/repo/environments/*) [ "$REVIEWERS" != absent ] || exit 1; echo "$REVIEWERS" ;;
+    *) exit 1 ;;
+esac
+''')
+    gh.chmod(0o755)
+    env = {**os.environ, "PATH": str(tmp_path), "GITHUB_REPOSITORY": "owner/repo", "GITHUB_REF": ref,
+           "RELEASE_ENVIRONMENT": destination, "VISIBILITY": visibility, "REVIEWERS": reviewers}
+    result = subprocess.run(["/bin/bash", "-eu", "-c", step["run"]], env=env, capture_output=True)
+    assert (result.returncode == 0) is allowed
+
+
 @pytest.mark.parametrize(("api_result", "api_exit", "allowed"), [
     ("true", 0, True), ("false", 0, False), ("", 1, False), ("true", 1, False),
 ])

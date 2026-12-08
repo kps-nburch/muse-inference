@@ -16,7 +16,7 @@ The shipped adapter in `python/src/muse_inference/glimmer.py` uses the pinned Gl
 
 | File | Responsibility |
 | --- | --- |
-| [workflows/wheel.yml](workflows/wheel.yml) | Coordinate platform tests, collect verified wheels, and publish the verified GitHub draft after approval. |
+| [workflows/wheel.yml](workflows/wheel.yml) | Coordinate platform tests, collect verified artifacts, and publish the verified GitHub draft after any configured review. |
 | [workflows/mac_wheel.yml](workflows/mac_wheel.yml) | Build the Mac wheel, check installation on Python 3.11/3.13, run the full suite and a live Metal smoke test. |
 | [workflows/linux_wheel.yml](workflows/linux_wheel.yml) | Build and audit CUDA 13.2 wheels and run installation, full-suite and live GPU tests. |
 | [workflows/wheel-linux-cuda.yml](workflows/wheel-linux-cuda.yml) | Validate Linux independently on a runner with a local CUDA export. |
@@ -272,14 +272,12 @@ artifact contract.
 
 ## Publish
 
-Before the first release, a repository administrator must configure the
-`github-release` environment in **Settings → Environments** for
-[`meta-models/muse-inference`](https://github.com/meta-models/muse-inference).
-Add at least one **required reviewer** and save the protection rule. The tagged
-workflow checks that this rule has reviewers during preflight; naming the
-environment in the workflow alone does not enforce approval. A tag push publishes
-only to GitHub Releases; it needs no PyPI account, project or credentials.
-PyPI promotion is a separate, optional step for that same tag (see below).
+A version tag publishes only to GitHub Releases. While the repository is
+private, no deployment reviewer is required. Existing protection rules on the
+`github-release` environment are still honored. For a non-private repository,
+configure at least one **required reviewer** on `github-release` before tagging.
+PyPI promotion is a separate, optional manual action and always requires a
+reviewer on the `pypi` environment, even for a private repository.
 
 Point the checkout's `origin` at that repository. Start with all source and
 workflow changes committed on `main`. Set the same unused version in
@@ -298,8 +296,7 @@ Keep both runners online. Jobs can begin as machines become available, but
 publication waits for both platforms to pass. A missing runner leaves its job
 queued rather than silently dropping a platform.
 
-After collection, a required reviewer inspects the artifact summaries and
-approves the **github-release** deployment in GitHub. The publishing job stages
+After collection and any configured environment review, the publishing job stages
 both verified wheels and the combined `SHA256SUMS` on a draft release, then
 downloads all three assets from the draft and compares their SHA-256 hashes
 with the candidate. Only when all three match does it publish the release,
