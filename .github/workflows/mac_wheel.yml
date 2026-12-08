@@ -4,6 +4,10 @@ name: Mac wheel
 on:
   workflow_call:
     inputs:
+      hardware-label:
+        description: Optional additional hardware label for the Mac build and tests
+        type: string
+        required: false
       model-path:
         type: string
         required: true
@@ -17,7 +21,9 @@ env:
 jobs:
   build:
     name: Build darwin-arm64
-    runs-on: [self-hosted, mac, M2]
+    runs-on: &mac-runner >-
+      ${{ fromJSON(inputs.hardware-label && format('["self-hosted","mac",{0}]', toJSON(inputs.hardware-label))
+          || '["self-hosted","mac"]') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -56,7 +62,7 @@ jobs:
   test:
     name: Test darwin-arm64 (Python ${{ matrix.python }})
     needs: build
-    runs-on: [self-hosted, mac, M2]
+    runs-on: *mac-runner
     timeout-minutes: 30
     strategy:
       fail-fast: false

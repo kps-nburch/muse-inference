@@ -1,2 +1,2 @@
 self-hosted-runner:
-  labels: [mac, M2, A100, cuda-13_2]
+  labels: [mac, linux_cuda-13_2]

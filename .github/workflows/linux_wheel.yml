@@ -5,6 +5,10 @@ on:
       coordinated:
         type: boolean
         default: true
+      hardware-label:
+        description: Optional additional GPU label for the Linux build and tests
+        type: string
+        required: false
       model-path:
         type: string
         required: true
@@ -18,7 +22,9 @@ env:
 jobs:
   build:
     name: Build linux-x86_64-cuda-13_2
-    runs-on: [self-hosted, A100, cuda-13_2]
+    runs-on: &cuda-runner >-
+      ${{ fromJSON(inputs.hardware-label && format('["self-hosted","linux_cuda-13_2",{0}]', toJSON(inputs.hardware-label))
+          || '["self-hosted","linux_cuda-13_2"]') }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -62,7 +68,7 @@ jobs:
   test:
     name: Test linux-x86_64-cuda-13_2 (Python ${{ matrix.python }})
     needs: build
-    runs-on: [self-hosted, A100, cuda-13_2]
+    runs-on: *cuda-runner
     timeout-minutes: 30
     strategy:
       fail-fast: false

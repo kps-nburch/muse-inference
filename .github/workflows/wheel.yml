@@ -8,6 +8,14 @@ on:
         description: Promote an existing GitHub Release to PyPI (select its version tag; no rebuild)
         type: boolean
         default: false
+      mac-hardware-label:
+        description: Optional extra Mac runner label (e.g. M2; defaults to MUSE_INFERENCE_MAC_HARDWARE_LABEL)
+        type: string
+        required: false
+      cuda-hardware-label:
+        description: Optional extra Linux CUDA runner label (e.g. A100; defaults to MUSE_INFERENCE_CUDA_HARDWARE_LABEL)
+        type: string
+        required: false
       metal-model-path:
         description: Absolute local Metal .pte or export directory (or configure MUSE_INFERENCE_METAL_MODEL_PATH)
         type: string
@@ -29,7 +37,11 @@ concurrency:
 jobs:
   plan:
     # Coordination stays on the Mac for now; no GitHub-hosted runner is required.
-    runs-on: [self-hosted, mac, M2]
+    # Keep the base labels even when an optional hardware selector is supplied.
+    runs-on: &mac-runner >-
+      ${{ fromJSON((inputs.mac-hardware-label || vars.MUSE_INFERENCE_MAC_HARDWARE_LABEL)
+          && format('["self-hosted","mac",{0}]', toJSON(inputs.mac-hardware-label || vars.MUSE_INFERENCE_MAC_HARDWARE_LABEL))
+          || '["self-hosted","mac"]') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -78,6 +90,7 @@ jobs:
     if: ${{ !inputs.publish-to-pypi && contains(fromJSON(needs.plan.outputs.platforms), 'darwin-arm64') }}
     uses: ./.github/workflows/mac_wheel.yml
     with:
+      hardware-label: ${{ inputs.mac-hardware-label || vars.MUSE_INFERENCE_MAC_HARDWARE_LABEL }}
       model-path: ${{ inputs.metal-model-path || vars.MUSE_INFERENCE_METAL_MODEL_PATH }}
     permissions:
       contents: read
@@ -89,6 +102,7 @@ jobs:
     if: ${{ !inputs.publish-to-pypi && contains(fromJSON(needs.plan.outputs.platforms), 'linux-x86_64-cuda-13_2') }}
     uses: ./.github/workflows/linux_wheel.yml
     with:
+      hardware-label: ${{ inputs.cuda-hardware-label || vars.MUSE_INFERENCE_CUDA_HARDWARE_LABEL }}
       model-path: ${{ inputs.cuda-model-path || vars.MUSE_INFERENCE_CUDA_MODEL_PATH }}
     permissions:
       contents: read
@@ -102,7 +116,7 @@ jobs:
       always() && !cancelled() && !inputs.publish-to-pypi && needs.plan.result == 'success' &&
       (needs.mac.result == 'success' || needs.mac.result == 'skipped') &&
       (needs.linux.result == 'success' || needs.linux.result == 'skipped')
-    runs-on: [self-hosted, mac, M2]
+    runs-on: *mac-runner
     timeout-minutes: 15
     permissions:
       contents: read
@@ -137,7 +151,7 @@ jobs:
     if: >-
       !cancelled() && needs.collect.result == 'success' &&
       github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: [self-hosted, mac, M2]
+    runs-on: *mac-runner
     timeout-minutes: 30
     environment: github-release
     permissions:
@@ -168,7 +182,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.publish-to-pypi &&
       startsWith(github.ref, 'refs/tags/v')
-    runs-on: [self-hosted, mac, M2]
+    runs-on: *mac-runner
     timeout-minutes: 30
     environment: pypi
     permissions:
