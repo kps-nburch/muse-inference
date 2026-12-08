@@ -1013,6 +1013,63 @@ def test_pull_follows_explicit_alias_target(local_models, capsys, monkeypatch):
     cache.fetch.assert_not_called()
 
 
+@pytest.mark.parametrize(("backend", "system", "machine"), [("metal", "Darwin", "arm64"), ("cuda", "Linux", "x86_64")])
+def test_staged_glimmer_profile_survives_release_cutover(local_models, monkeypatch, capsys, backend, system, machine):
+    import yaml
+    from muse_inference.resources import resource_path
+
+    cache = local_models
+    path = cache.state.with_name("models.yaml")  # fixture copy only; use the actual packaged profiles
+    data = yaml.safe_load(resource_path("models.yaml").read_text())
+    monkeypatch.setattr(download.platform, "system", lambda: system)
+    monkeypatch.setattr(download.platform, "machine", lambda: machine)
+
+    def export(folder):
+        names = ["model.pte"]
+        if backend == "cuda":
+            names.append("aoti_cuda_blob.ptd")
+            cache.add(f"{folder}/aoti_cuda_blob.ptd", f"weights-{folder}")
+        return {backend: {"platform": f"{system.lower()}-{machine}", "default_variant": folder, "variants": {
+            folder: {"repo_id": "owner/repo", "revision": cache.snapshot.name, "directory": folder, "files": names},
+        }}}
+
+    data["glimmer"] = "glimmer_1_0"
+    data["glimmer_1_0"]["backends"] = export("solo")
+    data["glimmer_1_5"]["backends"] = {}
+    path.write_text(yaml.safe_dump(data))
+    assert main(["pull", "glimmer"]) == 0
+    saved = cache.state.read_bytes()
+    cache.local.reset_mock()
+    assert main(["pull", "1.5"]) == 1
+    assert "No downloadable checkpoint exports" in capsys.readouterr().err
+    assert cache.state.read_bytes() == saved
+    cache.local.assert_not_called()
+    assert main(["pull", "--list"]) == 0
+    assert "glimmer_1_5" not in capsys.readouterr().out
+
+    data["glimmer_1_5"]["backends"] = export("vision")
+    data["glimmer"] = "glimmer_1_5"
+    path.write_text(yaml.safe_dump(data))
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0  # Installing the new catalog alone must not change the selected tokenizer.
+    assert serve.call_args.args[0] == cache.solo
+    assert serve.call_args.args[1].tokenizer == "tokenizers/glimmer_1_0"
+    assert main(["pull", "glimmer"]) == 0
+    assert download.default_model().tokenizer == "tokenizers/glimmer_1_5"
+    assert main(["serve"]) == 0
+    chosen, settings = serve.call_args.args
+    assert (chosen, settings.model_id) == (cache.vision, "glimmer_1_5")
+    assert settings.reasoning_efforts == ["low", "medium", "high", "xhigh"]
+    folder = resource_path("tokenizers/glimmer_1_5")
+    options = runtime.server_options(chosen, settings)
+    assert options[options.index("--tokenizer-path") + 1] == str(folder / "tokenizer.json")
+    assert options[options.index("--hf-tokenizer") + 1] == str(folder)
+    assert main(["pull", "1.0"]) == 0 and download.default_model().tokenizer == "tokenizers/glimmer_1_0"
+    cache.api.model_info.assert_not_called()
+    cache.fetch.assert_not_called()
+
+
 def test_unknown_alias_target_reports_catalog_error(local_models, capsys):
     catalog = local_models.state.with_name("models.yaml")
     catalog.write_text(catalog.read_text() + "\nglimmer: missing_release\n")
@@ -1051,7 +1108,11 @@ def test_glimmer_names_resolve_to_the_same_shipped_checkpoints(monkeypatch, syst
     monkeypatch.setattr(download.platform, "system", lambda: system)
     monkeypatch.setattr(download.platform, "machine", lambda: machine)
     pinned = download._model_source("glimmer_1_0")
-    assert download._model_source("glimmer") == download._model_source("1.0") == pinned
+    assert download._model_source("1.0") == pinned
+    catalog = model_catalog.load_catalog()
+    current = download._model_source("glimmer")
+    assert current == download._model_source(catalog.aliases["glimmer"])
+    assert current.files and current.revision and current.tokenizer
     assert pinned.repo_id == "SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE"
 
 

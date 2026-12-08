@@ -1,6 +1,16 @@
 # Aliases point directly to canonical model names.
 glimmer: glimmer_1_0
 "1.0": glimmer_1_0
+"1.5": glimmer_1_5
+
+# The serving profile is ready; keep `glimmer` on 1.0 until tested exports are pinned.
+glimmer_1_5:
+  serving:
+    tokenizer: tokenizers/glimmer_1_5
+    worker: muse_glimmer_batching_worker
+    tool_parser: atem
+    reasoning_efforts: [low, medium, high, xhigh]
+  backends: {}
 
 # The Glimmer 1.0 API ID is retained for existing OpenAI-compatible clients.
 # Variant names match checkpoint folders.

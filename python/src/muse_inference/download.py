@@ -37,6 +37,8 @@ def _model_source(version: str, variant: str | None = None) -> ModelSource:
     catalog = load_catalog()
     version = catalog.resolve(version)
     model = catalog.models[version]
+    if not model.variants:
+        raise ValueError(f"No downloadable checkpoint exports are configured for {version!r} in this catalog.")
     target = f"{platform.system().lower()}-{platform.machine().lower()}"
     if variant is None:
         variant = model.default_for(target)

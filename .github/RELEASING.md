@@ -6,7 +6,9 @@ and publishes them together on GitHub Releases.
 
 ## Adding a model release
 
-Add a canonical entry such as `glimmer_1_5` to `models.yaml` with immutable checkpoint revisions, complete file lists, and a recommended variant for each supported backend. Keep released entries in place. To make Glimmer 1.5 the current release, change the alias line to `glimmer: glimmer_1_5`.
+Stage a canonical model’s `serving` profile in `models.yaml` as soon as its tokenizer is packaged. Use `backends: {}` until real exports exist: the profile is not a downloadable checkpoint. The `glimmer_1_5` profile and `"1.5"` alias are staged this way. Never point an existing family alias at an empty profile.
+
+When Glimmer 1.5 is ready, fill in its Metal and CUDA `backends` with tested default variants, immutable Hub revisions, and complete export file lists. Then change `glimmer: glimmer_1_0` to `glimmer: glimmer_1_5` and ship the updated catalog in a new wheel. Keep `"1.0": glimmer_1_0` and its exports. `pull glimmer` saves the selected `.pte` and `serving.tokenizer` together; bare `serve` uses that saved pair offline. Updating the wheel alone does not change a user's existing selection.
 
 The canonical name is the default OpenAI model ID. Glimmer 1.0 sets `serving.model_id` for existing API clients. A release profile supplies the worker, tokenizer, tool parser and agent reasoning levels. A variant inherits the profile and can override individual fields, including its API ID. An empty `reasoning_efforts` list disables reasoning controls in agent launches.
 
