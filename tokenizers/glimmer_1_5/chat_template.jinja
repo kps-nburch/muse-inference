@@ -198,7 +198,7 @@
 {%- if tools -%}
     {%- set sys.parts = sys.parts + [render_tool_defs(tools) | trim] -%}
 {%- endif -%}
-{%- if response_format is defined and response_format is mapping and response_format.get('type') == 'json_schema' and response_format.get('json_schema') is mapping and response_format.json_schema.get('schema') is defined -%}
+{%- if response_format is defined and response_format is mapping and response_format.get('type') == 'json_schema' and response_format.get('json_schema') is mapping and response_format.json_schema.get('schema') is mapping -%}
     {%- set sys.parts = sys.parts + ["In your final response to the user's latest message the output must adhere to the following json schema: " ~ esc(response_format.json_schema.schema | tojson)] -%}
 {%- endif -%}
 {%- if 'reasoning strength:' not in ((ns.instructions if ns.instructions else '') | lower) -%}

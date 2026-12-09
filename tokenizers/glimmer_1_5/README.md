@@ -1,7 +1,7 @@
 # Muse Glimmer 1.5 tokenizer resources
 
 `chat_template.jinja` is the Glimmer 1.5 conversion template (SHA-256
-`780c94a4164e4a0a1a59352055c174a40a1aab783a6a70352424675129fc0c41`).
+`39470cd3ac8dec51b973e7092371d007199a561d16874b3abb2a7461003bf070`).
 It accepts `low`, `medium`, `high`, and `xhigh` reasoning effort; the default
 is `xhigh`. Use this template with 1.5, not with Glimmer 1.0.
 

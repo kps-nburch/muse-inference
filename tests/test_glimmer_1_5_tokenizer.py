@@ -53,6 +53,19 @@ def test_structured_output_and_multimodal_prompt(tokenizer):
     assert 'must adhere to the following json schema: {"type": "string"}' in rendered
 
 
+@pytest.mark.parametrize("response_format", [
+    None,
+    {"type": "json_object"},
+    "invalid",
+    {"type": "json_schema"},
+    {"type": "json_schema", "json_schema": {"name": "answer"}},
+    {"type": "json_schema", "json_schema": {"name": "answer", "schema": None}},
+    {"type": "json_schema", "json_schema": {"name": "answer", "schema": "not-a-dict"}},
+], ids=["none", "json-object", "invalid-format", "no-json-schema", "missing-schema", "null-schema", "string-schema"])
+def test_response_format_without_schema_mapping_is_noop(tokenizer, response_format):
+    assert prompt(tokenizer, response_format=response_format) == prompt(tokenizer)
+
+
 def test_tool_call_and_result(tokenizer):
     rendered = prompt(tokenizer, [
         {"role": "user", "content": "Look up 42."},
