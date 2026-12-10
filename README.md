@@ -83,6 +83,12 @@ muse-inference serve pi
 Replace `pi` with `omp`, `hermes`, or `opencode` as needed.
 Quitting the agent stops the server.
 
+In Pi sessions with a context window of 32K tokens or less, a long tool result
+can leave Pi requesting only one output token. The Muse provider re-estimates
+the available space before sending the request. If there isn't room for a
+useful reply, it suggests `/compact` or a shorter session. It never raises an
+explicit output limit or drops images from the history.
+
 **2. Chat in your browser**
 
 Install [Open WebUI](https://openwebui.com/) with [uv](https://docs.astral.sh/uv/getting-started/installation/), then launch it:
