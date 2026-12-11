@@ -47,6 +47,11 @@ dflash_n_draft = 7
 # default: unquantized on Mac, the export's own storage on CUDA (which refuses others).
 # kv_storage = "q4_gs32_zpf16"
 
+# Helion attention kernels (Mac only): the worker has them built in for the
+# Apple M5 Max and runs them in place of MLX's attention where they apply.
+# false keeps MLX's attention everywhere. Other Macs and CUDA ignore it.
+helion_attention = true
+
 # Default decoding mode for a local export. A pulled model supplies its own mode.
 [backends.metal]
 dflash = true

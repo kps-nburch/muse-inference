@@ -125,6 +125,10 @@ by the client on each request.""",
         choices=["fp32", "q4_gs32_zpf16", "q4_1"],
         help="KV storage of the full-attention layers; q4_gs32_zpf16 keeps them in 4 bits (default: the worker's, unquantized on Mac)",
     )
+    command.add_argument(
+        "--helion-attention", action=argparse.BooleanOptionalAction, default=None,
+        help=f"Mac: run the built-in Helion attention kernels on an Apple M5 Max (default: {default_value('helion_attention')})",
+    )
     return root
 
 

@@ -30,6 +30,7 @@ class Settings(BaseModel):
     dflash: bool
     dflash_n_draft: int = Field(ge=0)
     kv_storage: Literal["fp32", "q4_gs32_zpf16", "q4_1"] | None = None
+    helion_attention: bool = True
 
 
 def _read_config(path: Path) -> dict:

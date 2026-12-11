@@ -72,21 +72,21 @@ def server_options(model: Path, settings: Settings) -> list[str]:
 
 
 #: The Mac worker runs its built-in Helion attention kernels only with this set
-#: to 1; ET_MLX_ENABLE_HELION_CACHE_KERNELS=0 in the environment turns them off.
+#: to 1. The server sets it from the helion_attention setting.
 HELION_CACHE_KERNELS_ENV = "ET_MLX_ENABLE_HELION_CACHE_KERNELS"
 
 
-def enable_helion_cache_kernels() -> None:
-    """Run the worker's Helion attention kernels unless the environment says otherwise."""
+def apply_helion_attention(settings: Settings) -> None:
+    """Tell the worker, through the environment it inherits, whether to run its Helion attention kernels."""
     if platform.system() == "Darwin":
-        os.environ.setdefault(HELION_CACHE_KERNELS_ENV, "1")
+        os.environ[HELION_CACHE_KERNELS_ENV] = "1" if settings.helion_attention else "0"
 
 
 def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_sessions: bool):
     from ._vendor.glimmer import serve_batching as serving
 
     # The worker inherits the server's environment.
-    enable_helion_cache_kernels()
+    apply_helion_attention(settings)
     options = [*server_options(model, settings), "--api-dialect", api_dialect]
     if evict_idle_sessions:
         options.append("--evict-idle-sessions")
