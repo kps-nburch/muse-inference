@@ -48,6 +48,12 @@ def test_helion_attention_setting_reaches_the_worker(
     assert os.environ.get(glimmer.HELION_CACHE_KERNELS_ENV) == expected
 
 
+@pytest.mark.parametrize(("system", "expected"), [("Darwin", True), ("Linux", False)])
+def test_helion_attention_is_a_metal_backend_setting(monkeypatch, system, expected):
+    monkeypatch.setattr(platform, "system", lambda: system)
+    assert load_settings({}).helion_attention is expected
+
+
 def test_helion_attention_is_a_serve_flag():
     from muse_inference import cli
 
