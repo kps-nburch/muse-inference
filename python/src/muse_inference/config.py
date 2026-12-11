@@ -29,6 +29,7 @@ class Settings(BaseModel):
     prefix_checkpoint_prompt_end: Literal["initial", "every"]
     dflash: bool
     dflash_n_draft: int = Field(ge=0)
+    helion_attention: bool = False
 
 
 def _read_config(path: Path) -> dict:

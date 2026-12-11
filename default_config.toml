@@ -47,3 +47,9 @@ dflash = true
 
 [backends.cuda]
 dflash = false
+
+# Helion attention kernels: an export made with export_cuda.py --helion-attention
+# carries a prefill method on Helion's SM120 attention kernels (RTX 5090 / 5080),
+# which the worker runs in place of the default one. false keeps the default
+# attention. Exports without that method ignore it.
+helion_attention = true

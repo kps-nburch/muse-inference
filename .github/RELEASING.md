@@ -201,6 +201,31 @@ PTD, and `provenance.json`. For the cell-layout export with 131072 shared KV
 cells, four live sessions, eight cached prefixes, and four capture slots leave
 8191 tokens per slot after reserving one padding cell.
 
+#### Helion attention (SM120)
+
+On an SM120 GPU (compute capability 12.0, such as the RTX 5090), with Helion
+installed in the export's Python environment, `--helion-attention` adds a
+second prefill method to the export, `forward_others_helion`, whose attention
+runs on Helion's SM120 BF16-KV attention kernels: the CUDA backend swaps every
+`sdpa_varlen` call of the dynamic prefill method, each behind a `torch.cond`
+that keeps `sdpa_varlen` below the layer kind's first row (192 query rows on a
+sliding layer, 256 on a BF16 global layer, 512 on a q4 global layer: the CUDA
+backend's `ROUTES`), and one launch serves every sequence of a packed step.
+`forward_others` keeps `sdpa_varlen`; the two share the weights. On an SM120
+GPU the server runs the Helion method unless `helion_attention` is
+off (`[backends.cuda] helion_attention = false`, or `serve --no-helion-attention`),
+so one export serves both. The export is written to
+`dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-attention`, and
+`provenance.json` records `"helion_attention": true` and the Helion package. The
+swap is strict: an export it cannot serve fails rather than falling back.
+
+```sh
+python packaging/export_cuda.py --checkpoint models/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf \
+  --helion-attention
+muse-inference serve --model dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-attention
+muse-inference serve --no-helion-attention --model dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-attention
+```
+
 ### Offline manylinux builder
 
 Run `python packaging/build_manylinux.py --prepare-only` on a connected Linux

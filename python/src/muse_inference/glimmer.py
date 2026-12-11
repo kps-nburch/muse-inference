@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import platform
 from pathlib import Path
 
@@ -68,9 +69,23 @@ def server_options(model: Path, settings: Settings) -> list[str]:
     return options
 
 
+#: The CUDA worker runs an export's Helion attention prefill method
+#: (forward_others_helion) unless this is 0. The server sets it from the
+#: helion_attention setting.
+CUDA_HELION_ATTENTION_ENV = "ET_CUDA_ENABLE_HELION_ATTENTION"
+
+
+def apply_helion_attention(settings: Settings) -> None:
+    """Tell the worker, through the environment it inherits, whether to run its Helion attention kernels."""
+    if platform.system() == "Linux":
+        os.environ[CUDA_HELION_ATTENTION_ENV] = "1" if settings.helion_attention else "0"
+
+
 def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_sessions: bool):
     from ._vendor.glimmer import serve_batching as serving
 
+    # The worker inherits the server's environment.
+    apply_helion_attention(settings)
     options = [*server_options(model, settings), "--api-dialect", api_dialect]
     if evict_idle_sessions:
         options.append("--evict-idle-sessions")

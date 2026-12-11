@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.metadata
+import importlib.util
 import json
 import os
 import platform
@@ -23,6 +25,65 @@ SOURCE_BYTES = 16756683904
 SOURCE_SHA256 = "4cc57c0f51040a226e5a72cc47b7613f7772950e460a665f7083de89f183f60e"
 VARIANT = "muse-glimmer-k-quant-17G-128K-text-solo-cuda"
 MODULE = "executorch.examples.models.muse_glimmer.export.export_solo"
+
+# --helion-attention also exports forward_others_helion: the prefill method with
+# every attention call on Helion's SM120 BF16-KV attention plan (ExecuTorch's
+# backends/cuda/helion/helion_attention_swap.py), each behind a torch.cond on the
+# step length that keeps sdpa_varlen below the layer kind's first row (ROUTES there:
+# 192 rows on sliding layers, 256 on global ones, 512 over q4 global KV). On an
+# SM120 GPU the worker runs it in place of forward_others unless the server's
+# helion_attention setting is off
+# (ET_CUDA_ENABLE_HELION_ATTENTION=0); the two methods share the weights. Strict:
+# an export that cannot swap every call it should (another GPU than an SM120
+# part, a Helion without the plan) fails instead of falling back.
+HELION_ATTENTION_VARIANT = f"{VARIANT}-helion-attention"
+HELION_ATTENTION_MODE_ENV = "EXECUTORCH_CUDA_HELION_ATTENTION_MODE"
+HELION_ATTENTION_STRICT_ENV = "EXECUTORCH_CUDA_HELION_ATTENTION_STRICT"
+HELION_ATTENTION_CAPABILITY = (12, 0)
+
+
+def variant(helion_attention: bool) -> str:
+    return HELION_ATTENTION_VARIANT if helion_attention else VARIANT
+
+
+def check_helion_attention(capability: tuple[int, int], helion_found: bool) -> None:
+    """Refuse a Helion-attention export the plan cannot serve."""
+    if tuple(capability) != HELION_ATTENTION_CAPABILITY:
+        raise RuntimeError(
+            "--helion-attention needs an SM120 GPU (compute capability 12.0, such as an "
+            f"RTX 5090); found {capability[0]}.{capability[1]}"
+        )
+    if not helion_found:
+        raise RuntimeError(
+            "--helion-attention needs Helion with the SM120 BF16-KV attention plan in "
+            "the export's Python environment (pip install helion)"
+        )
+
+
+def helion_attention_environment(env: dict[str, str]) -> None:
+    """Keep the CUDA backend's attention swap off for every method the exporter
+    does not turn it on for (whatever the caller's environment says): the
+    exporter's --helion-attention sets it per method."""
+    env[HELION_ATTENTION_MODE_ENV] = "OFF"
+    env[HELION_ATTENTION_STRICT_ENV] = "OFF"
+
+
+def helion_attention_arguments(helion_attention: bool) -> list[str]:
+    return ["--helion-attention"] if helion_attention else []
+
+
+def helion_provenance() -> dict:
+    """The Helion package an export compiled its kernels with."""
+    distribution = importlib.metadata.distribution("helion")
+    record = {"helion_version": distribution.version}
+    direct_url = distribution.read_text("direct_url.json")
+    if direct_url:
+        source = json.loads(direct_url)
+        record["helion_source"] = {
+            "url": source.get("url"),
+            "commit": source.get("vcs_info", {}).get("commit_id"),
+        }
+    return record
 
 
 def file_info(path: Path) -> dict:
@@ -72,11 +133,16 @@ def export(
     kv_layout: str = "sequence",
     max_kv_seqs: int = 16,
     max_cells: int = 131072,
+    helion_attention: bool = False,
 ) -> None:
     import torch
 
     if platform.system() != "Linux" or not torch.cuda.is_available():
         raise RuntimeError("Export requires Linux with a CUDA GPU.")
+    if helion_attention:
+        check_helion_attention(
+            torch.cuda.get_device_capability(), importlib.util.find_spec("helion") is not None
+        )
     acquisition = runpy.run_path(str(ROOT / "packaging/source.py"))
     source = acquisition["source_checkout"]()
     metadata = acquisition["source_metadata"]()
@@ -98,6 +164,7 @@ def export(
     env["PYTHONUNBUFFERED"] = "1"
     env["CUDA_HOME"] = os.environ.get("CUDA_HOME", "/usr/local/cuda-13.2")
     env["PATH"] = str(Path(env["CUDA_HOME"]) / "bin") + os.pathsep + env["PATH"]
+    helion_attention_environment(env)
     prepare_sdk(source, env)
     command = [
         sys.executable,
@@ -106,6 +173,7 @@ def export(
         "import logging, runpy, sys; "
         "logging.basicConfig(level=logging.WARNING, format='%(asctime)s %(levelname)s %(message)s'); "
         "logging.getLogger('executorch.backends.cuda.cuda_backend').setLevel(logging.INFO); "
+        "logging.getLogger('executorch.backends.cuda.helion.helion_attention_swap').setLevel(logging.INFO); "
         "sys.argv = sys.argv[1:]; runpy.run_module(sys.argv[0], run_name='__main__', alter_sys=True)",
         MODULE,
         "--gguf",
@@ -127,6 +195,7 @@ def export(
         str(max_kv_seqs),
         "--forward-sizes",
         forward_sizes,
+        *helion_attention_arguments(helion_attention),
         "--output-dir",
         str(output),
     ]
@@ -137,7 +206,7 @@ def export(
     data = output / "aoti_cuda_blob.ptd"
     if not pte.is_file() or not data.is_file():
         raise RuntimeError("Export did not produce both model.pte and aoti_cuda_blob.ptd")
-    pte = pte.rename(output / f"{VARIANT}.pte")
+    pte = pte.rename(output / f"{variant(helion_attention)}.pte")
     toolkit = subprocess.check_output(
         [str(Path(env["CUDA_HOME"]) / "bin/nvcc"), "--version"], text=True
     )
@@ -160,6 +229,8 @@ def export(
         "max_cells": max_cells if kv_layout == "cell" else None,
         "max_kv_seqs": max_kv_seqs if kv_layout == "sequence" else None,
         "forward_sizes": sorted({int(n) for n in forward_sizes.split(",")}),
+        "helion_attention": helion_attention,
+        **(helion_provenance() if helion_attention else {}),
         "python_version": platform.python_version(),
         "torch_version": torch.__version__,
         "cuda_version": torch.version.cuda,
@@ -177,7 +248,8 @@ def export(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "dist/models" / VARIANT)
+    parser.add_argument("--output-dir", type=Path,
+                        help="Default: dist/models/<variant>, the variant naming the Helion attention export apart")
     parser.add_argument("--forward-sizes", default="1,4", help="Static batch sizes; default matches CI's smaller configuration")
     parser.add_argument("--kv-layout", choices=("sequence", "cell"), default="sequence",
                         help="Sequence layout uses private histories and sliding-window ring buffers")
@@ -185,8 +257,14 @@ if __name__ == "__main__":
                         help="Sequence slots: default fits four sessions, eight prefixes and four captures")
     parser.add_argument("--max-cells", type=int, default=131072,
                         help="Total shared token cells when --kv-layout=cell")
+    parser.add_argument("--helion-attention", action="store_true",
+                        help="Also export the prefill method on Helion's SM120 BF16-KV attention kernels, "
+                             "which the server runs unless helion_attention is off "
+                             "(an SM120 GPU such as the RTX 5090, and Helion, at export)")
     args = parser.parse_args()
     if args.max_kv_seqs < 1 or args.max_cells < 2:
         parser.error("--max-kv-seqs must be positive and --max-cells must leave a padding cell")
-    export(args.checkpoint, args.output_dir, args.forward_sizes,
-           kv_layout=args.kv_layout, max_kv_seqs=args.max_kv_seqs, max_cells=args.max_cells)
+    output_dir = args.output_dir or ROOT / "dist/models" / variant(args.helion_attention)
+    export(args.checkpoint, output_dir, args.forward_sizes,
+           kv_layout=args.kv_layout, max_kv_seqs=args.max_kv_seqs, max_cells=args.max_cells,
+           helion_attention=args.helion_attention)

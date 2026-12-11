@@ -120,6 +120,10 @@ by the client on each request.""",
         help=f"Speculative decoding; requires a matching model (default: selected model's mode, otherwise {dflash_mode})",
     )
     command.add_argument("--dflash-n-draft", type=int, help=f"Draft tokens per step; 0 uses the model's maximum (default: {default_value('dflash_n_draft')})")
+    command.add_argument(
+        "--helion-attention", action=argparse.BooleanOptionalAction, default=None,
+        help=f"CUDA: run the export's Helion attention kernels where it has them (default: {default_value('helion_attention')})",
+    )
     return root
 
 
