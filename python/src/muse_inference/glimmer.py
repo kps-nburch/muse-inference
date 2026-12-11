@@ -74,14 +74,23 @@ def server_options(model: Path, settings: Settings) -> list[str]:
 #: The Mac worker runs its built-in Helion attention kernels only with this set
 #: to 1. Each app starts its worker with it set from its helion_attention setting.
 HELION_CACHE_KERNELS_ENV = "ET_MLX_ENABLE_HELION_CACHE_KERNELS"
+#: A model exported with Helion linear kernels runs them unless this is 0, and
+#: the operator's linears it carries beside them otherwise. Each app starts its
+#: worker with it set from its device_optimized_linears setting.
+HELION_LINEAR_KERNELS_ENV = "ET_MLX_ENABLE_HELION_LINEAR_KERNELS"
 
 
 def worker_environment(settings: Settings) -> dict[str, str] | None:
     """The environment an app starts its worker with: this process's, with the
-    Helion attention setting on a Mac. None (elsewhere) inherits it unchanged."""
+    Helion attention and device-optimized linear settings on a Mac. None
+    (elsewhere) inherits it unchanged."""
     if platform.system() != "Darwin":
         return None
-    return {**os.environ, HELION_CACHE_KERNELS_ENV: "1" if settings.helion_attention else "0"}
+    return {
+        **os.environ,
+        HELION_CACHE_KERNELS_ENV: "1" if settings.helion_attention else "0",
+        HELION_LINEAR_KERNELS_ENV: "1" if settings.device_optimized_linears else "0",
+    }
 
 
 def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_sessions: bool):
