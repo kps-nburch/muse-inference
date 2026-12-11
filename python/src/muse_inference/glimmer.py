@@ -66,6 +66,8 @@ def server_options(model: Path, settings: Settings) -> list[str]:
         options.extend(["--pos-embed-path", str(model.with_name("pos_embed.bin"))])
     if settings.dflash:
         options.extend(["--dflash", "--dflash-n-draft", str(settings.dflash_n_draft)])
+    if settings.kv_storage is not None:
+        options.extend(["--kv-storage", settings.kv_storage])
     return options
 
 

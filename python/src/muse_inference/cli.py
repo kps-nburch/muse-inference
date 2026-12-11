@@ -120,6 +120,11 @@ by the client on each request.""",
         help=f"Speculative decoding; requires a matching model (default: selected model's mode, otherwise {dflash_mode})",
     )
     command.add_argument("--dflash-n-draft", type=int, help=f"Draft tokens per step; 0 uses the model's maximum (default: {default_value('dflash_n_draft')})")
+    command.add_argument(
+        "--kv-storage",
+        choices=["fp32", "q4_gs32_zpf16", "q4_1"],
+        help="KV storage of the full-attention layers; q4_gs32_zpf16 keeps them in 4 bits (default: the worker's, unquantized on Mac)",
+    )
     return root
 
 

@@ -41,6 +41,12 @@ prefix_checkpoint_prompt_end = "every"
 # Draft proposals per step when DFlash is enabled. 0 uses the exported maximum.
 dflash_n_draft = 7
 
+# KV storage of the full-attention layers (the windowed layers stay unquantized):
+# "q4_gs32_zpf16" keeps them in 4 bits, about a third of the memory, and on an
+# Apple M5 Max runs the 4-bit Helion attention kernels. Unset keeps the worker's
+# default: unquantized on Mac, the export's own storage on CUDA (which refuses others).
+# kv_storage = "q4_gs32_zpf16"
+
 # Default decoding mode for a local export. A pulled model supplies its own mode.
 [backends.metal]
 dflash = true
