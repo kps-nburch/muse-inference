@@ -2,16 +2,14 @@
 
 from ._vendor.glimmer.chat_template import MuseGlimmerChatTemplate
 from ._vendor.glimmer.serve import MuseGlimmerServingChat
-from ._vendor.llm_server.chat_template import ChatTemplate
 from ._vendor.llm_server.errors import APIError
 
 
 class SelectedTemplate(MuseGlimmerChatTemplate):
     def __init__(self, tokenizer_dir, **kwargs):
-        # Load HF's template from this directory. The intermediate Muse initializer
-        # unconditionally replaces it with the legacy vendored Jinja. Inherit its
-        # render/tool-name/reasoning-token methods, but not that 1.0-only initializer.
-        ChatTemplate.__init__(self, tokenizer_dir, **kwargs)
+        # Explicit None selects the tokenizer's Jinja instead of the legacy default.
+        kwargs.setdefault("chat_template", None)
+        super().__init__(tokenizer_dir, **kwargs)
 
 
 class SelectedTemplateChat(MuseGlimmerServingChat):
