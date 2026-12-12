@@ -67,9 +67,10 @@ glimmer_1_0:
       platform: linux-x86_64
       default_variant: muse-glimmer-k-quant-17G-128K-native
       variants:
+        # One upload holds both drafts; each variant fetches and serves with its own.
         muse-glimmer-k-quant-17G-128K-native:
-          repo_id: executorch-test/Muse-Glimmer-30B-ExecuTorch-PTN
-          revision: e0f9bbade2509ae2dece9d00db322b626ea1597a
+          repo_id: &glimmer_1_0_ptn_repo executorch-test/Muse-Glimmer-30B-ExecuTorch-PTN
+          revision: &glimmer_1_0_ptn_revision e0f9bbade2509ae2dece9d00db322b626ea1597a
           directory: muse-glimmer-k-quant-17G-128K-native
           files: [muse-glimmer-k-quant-17G-128K-native.ptn, dflash.ptn]
           sha256:
@@ -77,6 +78,27 @@ glimmer_1_0:
             dflash.ptn: 388d08cd2e0cb0784e5c16db9bf5e3d651f42c01417f3922e728ac1b53bf36b2
           dflash: true
           dflash_n_draft: 7
+          dflash_draft: dflash.ptn
+        muse-glimmer-k-quant-17G-128K-native-dflash2:
+          repo_id: *glimmer_1_0_ptn_repo
+          revision: *glimmer_1_0_ptn_revision
+          directory: muse-glimmer-k-quant-17G-128K-native
+          files: [muse-glimmer-k-quant-17G-128K-native.ptn, dflash2.ptn]
+          sha256:
+            muse-glimmer-k-quant-17G-128K-native.ptn: 1b8a8afe0849d99bc2e04dc91f52ac0b004163d7602d6b9ed4c1c25230e97836
+            dflash2.ptn: b48a7b37c032d1c4f839afeaa10ea4cbe3853209ddcc9e93e51e502e0b765304
+          dflash: true
+          dflash_n_draft: 7
+          dflash_draft: dflash2.ptn
+        # Plain decoding, for high concurrency where DFlash costs more than it saves.
+        muse-glimmer-k-quant-17G-128K-native-plain:
+          repo_id: *glimmer_1_0_ptn_repo
+          revision: *glimmer_1_0_ptn_revision
+          directory: muse-glimmer-k-quant-17G-128K-native
+          files: [muse-glimmer-k-quant-17G-128K-native.ptn]
+          sha256:
+            muse-glimmer-k-quant-17G-128K-native.ptn: 1b8a8afe0849d99bc2e04dc91f52ac0b004163d7602d6b9ed4c1c25230e97836
+          dflash: false
     metal:
       platform: darwin-arm64
       default_variant: muse-glimmer-k-quant-17G-128K-text-image-dflash2-metal

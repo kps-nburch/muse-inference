@@ -173,7 +173,7 @@ def _local_export(source: ModelSource) -> tuple[Path, list[Path]] | None:
             filename = _select_model(names, source.directory)
         except ValueError:
             return None
-        required = [snapshot / name for name in _export_files(filename, names, dflash=source.dflash)]
+        required = [snapshot / name for name in _export_files(filename, names, dflash=source.dflash, draft=source.dflash_draft)]
     else:
         names = {str(PurePosixPath(source.directory) / name): None for name in source.files}
         filename = _select_model(names, source.directory)
@@ -260,7 +260,8 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
         # An export another installation pulled can still be removed by name.
         source = _model_source(version, variant, servable=False)
         local = _local_export(source)
-        if local is None:
+        # Variants can share files, so a variant counts as downloaded only with every file it declares.
+        if local is None or (source.files is not None and not all(p.is_file() for p in local[1])):
             print(f"Model {version} ({source.directory}) is not downloaded. Nothing to remove.")
             return None
         model, paths = local
@@ -274,10 +275,53 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
         print("No model selected. Nothing to remove.")
         return None
     model = _entry_path(model)
-    _delete_export(model, {_entry_path(p) for p in paths})
-    if selected and _entry_path(selected.path) == model and default_model() == selected:
+    paths = {_entry_path(p) for p in paths}
+    # Keep what another complete download, or a selection other than this one, still uses.
+    users: dict[Path, list[str]] = {}
+    for label, files in _downloads_beside(model, paths):
+        for path in files & paths:
+            users.setdefault(path, []).append(label)
+    is_selection = selected is not None and _entry_path(selected.path) == model and (
+        version is None or {model.with_name(name) for name in selected.files or [model.name]} == paths
+    )
+    if selected is not None and not is_selection and _entry_path(selected.path).parent == model.parent:
+        for name in selected.files or [selected.path.name]:
+            if model.with_name(name) in paths:
+                users.setdefault(model.with_name(name), []).append("the current selection")
+    removed = paths - users.keys()
+    if removed:
+        _delete_export(model, removed)
+    for path in sorted(users):
+        print(f"Kept {path.name}: still used by {', '.join(users[path])}.")
+    if selected is not None and (is_selection or _entry_path(selected.path) in removed) and default_model() == selected:
         default_model_file().unlink(missing_ok=True)
-    return model
+    if model in removed:
+        return model
+    if removed:
+        print(f"Removed {', '.join(sorted(path.name for path in removed))}.")
+    return None
+
+
+def _downloads_beside(model: Path, paths: set[Path]) -> list[tuple[str, set[Path]]]:
+    """Other catalog variants for this platform downloaded in full next to model, by label and files.
+
+    A variant whose files all belong to the one being removed (such as a draft-less variant beside a
+    DFlash one) cannot show it was downloaded on its own, so it does not keep them."""
+    target = f"{platform.system().lower()}-{platform.machine().lower()}"
+    downloads = []
+    for version, release in load_catalog().models.items():
+        for name, sources in release.variants.items():
+            source = sources.get(target)
+            if source is None or source.files is None:
+                continue
+            local = _local_export(source)
+            if local is None or _entry_path(local[0]).parent != model.parent or not all(p.is_file() for p in local[1]):
+                continue
+            files = {_entry_path(p) for p in local[1]}
+            # Only a file outside the removed set shows that the other variant was downloaded itself.
+            if not files <= paths:
+                downloads.append((f"{version} {name}", files))
+    return downloads
 
 
 def _delete_export(model: Path, paths: set[Path]) -> None:
@@ -336,13 +380,13 @@ def _delete_export(model: Path, paths: set[Path]) -> None:
 COMPANIONS = ("pos_embed.bin", "aoti_cuda_blob.ptd")
 
 
-def _export_files(model: str, files: dict[str, int | None], *, dflash: bool = False) -> list[str]:
+def _export_files(model: str, files: dict[str, int | None], *, dflash: bool = False, draft: str | None = None) -> list[str]:
     # Companions follow the model's format: a .pte's sidecars, or a .ptn's draft.
     suffix = PurePosixPath(model).suffix
     companions = [str(PurePosixPath(model).with_name(name)) for name in COMPANIONS] if suffix == ".pte" else []
     if dflash and suffix == ".ptn":
-        # Serve uses one draft, preferring DFlash over DFlash2.
-        for name in DFLASH_DRAFTS:
+        # Serve uses one draft: the variant's own, else DFlash before DFlash2.
+        for name in ([draft] if draft else DFLASH_DRAFTS):
             draft = str(PurePosixPath(model).with_name(name))
             if draft in files:
                 companions.append(draft)
@@ -398,7 +442,7 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
         files = {file.rfilename: file.size for file in info.siblings}
         filename = _select_model(files, source.directory)
         _check_servable(filename, f"{version!r} export {filename!r}")
-        required = _export_files(filename, files, dflash=source.dflash)
+        required = _export_files(filename, files, dflash=source.dflash, draft=source.dflash_draft)
         if source.files is not None:
             declared = [str(PurePosixPath(source.directory) / name) for name in source.files]
             # The declared list names the draft to fetch, if any; other drafts next to it are ignored.

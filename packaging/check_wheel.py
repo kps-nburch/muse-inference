@@ -239,7 +239,13 @@ tokenizers, workers = set(), set()
 
 
 def check(profile, model):
-    settings = load_settings({**profile.model_dump(include=set(Settings.model_fields), exclude_none=True), 'native_device': 'cpu'})
+    values = {**profile.model_dump(include=set(Settings.model_fields), exclude_none=True), 'native_device': 'cpu'}
+    if values.get('dflash_draft'):
+        # A variant names its draft by filename, next to its model.
+        draft = model.with_name(values['dflash_draft'])
+        draft.touch()
+        values['dflash_draft'] = str(draft)
+    settings = load_settings(values)
     _parse_args(server_options(model, settings))
     tokenizers.add(settings.tokenizer)
     workers.add(settings.worker)
