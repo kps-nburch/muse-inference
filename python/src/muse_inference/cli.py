@@ -294,7 +294,8 @@ def main(argv: list[str] | None = None) -> int:
             if pulled:
                 settings = load_settings(
                     values,
-                    model_defaults=pulled.model_dump(exclude={"path", "files"}, exclude_none=True),
+                    # A pulled export's files and digests describe the download, not the server.
+                    model_defaults=pulled.model_dump(exclude={"path", "files", "sha256"}, exclude_none=True),
                 )
                 from .catalog import DFLASH_DRAFTS
 

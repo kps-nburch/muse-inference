@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import sys
@@ -39,6 +40,27 @@ class PulledModel(ModelExport):
         return self
 
 
+def served_engines() -> set[str]:
+    """The engines this installation's worker runs: the ROCm wheel runs only the native engine."""
+    from .glimmer import NATIVE_BACKENDS
+
+    return {"native"} if installed_backend() in NATIVE_BACKENDS else {"pte"}
+
+
+def unservable(version: str, variant: str, target: str, engine: str) -> str:
+    if engine == "native":
+        return (
+            f"This installation cannot serve {version!r} variant {variant!r} for {target}: it is a .ptn export, "
+            "and this worker lacks ExecuTorch's native backend. Install the +rocm10.0 wheel from GitHub "
+            "Releases to serve .ptn exports."
+        )
+    return (
+        f"This ROCm build serves .ptn exports, and {version!r} variant {variant!r} for {target} is not one. "
+        "Pull a .ptn variant (see pull --list), serve a local .ptn with --model, or set "
+        "MUSE_INFERENCE_CATALOG to a catalog that lists one."
+    )
+
+
 def _model_source(version: str, variant: str | None = None, *, servable: bool = True) -> ModelSource:
     """The catalog source of a model version and variant; servable checks this build can run it (pull, not remove)."""
     catalog = load_catalog()
@@ -47,10 +69,17 @@ def _model_source(version: str, variant: str | None = None, *, servable: bool = 
     if not model.variants:
         raise ValueError(f"No downloadable checkpoint exports are configured for {version!r} in this catalog.")
     target = f"{platform.system().lower()}-{platform.machine().lower()}"
+    engines = served_engines()
     if variant is None:
-        variant = model.default_for(target)
+        # The first default, in catalog order, that this installation's worker can serve.
+        variant = model.default_for(target, engines)
         if variant is None:
             supported = {key for sources in model.variants.values() for key in sources}
+            defaults = model.defaults_for(target)
+            if defaults:
+                # Every default needs an engine this worker lacks: refuse before downloading.
+                first = defaults[0]
+                raise ValueError(unservable(version, first, target, model.variants[first][target].runs_on()))
             if target in supported:
                 raise ValueError(f"No default variant for {target}. Choose one with --variant.")
             raise ValueError(
@@ -69,6 +98,9 @@ def _model_source(version: str, variant: str | None = None, *, servable: bool = 
             f"Supported platforms: {', '.join(sorted(sources))}."
         )
     source = sources[target]
+    if servable and source.runs_on() not in engines:
+        # Refuse before downloading an export this installation's worker cannot run.
+        raise ValueError(unservable(version, variant, target, source.runs_on()))
     if servable and source.files is not None:
         # A directory-only entry names its model once pull lists the export; check it there.
         _check_servable(next(name for name in source.files if is_model(name)), f"{version!r} variant {variant!r} for {target}")
@@ -184,6 +216,7 @@ def list_models(version: str | None = None) -> None:
     print("Selection applies to the next serve; a running server keeps its model.")
     print()
     target = f"{platform.system().lower()}-{platform.machine().lower()}"
+    engines = served_engines()
     print(f"Available models for {target}:")
     available = False
     for version, model in sorted(versions.items()):
@@ -196,7 +229,9 @@ def list_models(version: str | None = None) -> None:
             for name in variants:
                 source = model.variants[name][target]
                 local = _local_export(source)
-                labels = ["recommended"] if name == model.default_for(target) else []
+                labels = ["recommended"] if name == model.default_for(target, engines) else []
+                if source.runs_on() not in engines:
+                    labels.append("needs the native backend" if source.runs_on() == "native" else "needs a .pte backend")
                 is_selected = False
                 if local is not None:
                     path, required = local
@@ -222,7 +257,7 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
             return None
         selected = None
     if version is not None:
-        # Removal deletes any cached export, whichever builds can serve it.
+        # An export another installation pulled can still be removed by name.
         source = _model_source(version, variant, servable=False)
         local = _local_export(source)
         if local is None:
@@ -352,7 +387,7 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
     source = _model_source(version, variant)
     if not force and source.files is not None:
         local = _local_export(source)
-        if local is not None and all(p.is_file() for p in local[1]):
+        if local is not None and all(p.is_file() for p in local[1]) and _cached_files_match(source, local[1]):
             model = local[0]
             _save_default(model, source)
             print(f"Using downloaded model: {model.name}", flush=True)
@@ -372,10 +407,29 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
                 raise ValueError(f"Model catalog files do not match export {source.directory!r}.")
             required = [filename, *[name for name in declared if name != filename]]
 
+        digests = {
+            str(PurePosixPath(source.directory) / name): digest for name, digest in (source.sha256 or {}).items()
+        }
+        hub_digests = {file.rfilename: getattr(getattr(file, "lfs", None), "sha256", None) for file in info.siblings}
+        for name in required:
+            # The Hub's own record of the file must match the catalog before anything downloads.
+            if name in digests and isinstance(hub_digests.get(name), str) and hub_digests[name] != digests[name]:
+                raise ValueError(f"{repo_id} {name} at {info.sha} does not match the model catalog's SHA-256.")
         print(f"Downloading {source.directory} ({_download_size(required, files)})", flush=True)
-        model = Path(hf_hub_download(repo_id, filename, revision=info.sha, force_download=force))
-        for companion in required[1:]:
-            hf_hub_download(repo_id, companion, revision=info.sha, force_download=force)
+        paths = [Path(hf_hub_download(repo_id, name, revision=info.sha, force_download=force)) for name in required]
+        model = paths[0]
+        for name, path in zip(required, paths):
+            if name in digests:
+                print(f"Verifying {PurePosixPath(name).name}", flush=True)
+                if _sha256(path) != digests[name]:
+                    _discard(path)
+                    retry = (
+                        "Check the model catalog's pin for this file." if force
+                        else "Run pull again to download it afresh; if it fails again, check the catalog's pin."
+                    )
+                    raise ValueError(
+                        f"Downloaded {name} does not match the model catalog's SHA-256; the copy was removed. {retry}"
+                    )
     except RevisionNotFoundError as error:
         raise ValueError(
             f"{version} export {source.directory!r} is not available: "
@@ -403,6 +457,40 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
     # Record exactly what was fetched, so removal and serve use those files and no neighbors.
     _save_default(model, source, [PurePosixPath(name).name for name in required])
     return model
+
+
+def _cached_files_match(source: ModelSource, paths: list[Path]) -> bool:
+    """Check pinned files already in the cache; a copy that differs is removed so pull downloads it again."""
+    pinned = {PurePosixPath(source.directory) / name: digest for name, digest in (source.sha256 or {}).items()}
+    match = True
+    for path in paths:
+        digest = next((d for name, d in pinned.items() if path.as_posix().endswith(str(name))), None)
+        if digest is None:
+            continue
+        print(f"Verifying {path.name}", flush=True)
+        if _sha256(path) != digest:
+            print(f"Cached {path.name} does not match the model catalog's SHA-256; downloading it again.", flush=True)
+            _discard(path)
+            match = False
+    return match
+
+
+def _discard(path: Path) -> None:
+    """Remove a cached file: a Hub snapshot link and the blob it points to, or a plain file."""
+    if path.is_symlink():
+        blob = path.resolve()
+        path.unlink()
+        blob.unlink(missing_ok=True)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        while chunk := file.read(1 << 24):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _save_default(model: Path, source: ModelSource, files: list[str] | None = None) -> None:
