@@ -39,10 +39,11 @@ def gcc_runtime_notices(openmp: bool, share: Path = Path("/usr/share")) -> list[
 
 
 def _inject_serving_factories(source: str) -> str:
-    """Expose per-app constructors in the pinned bootstrap without forking its worker lifecycle."""
+    """Expose per-app constructors and worker environment in the pinned bootstrap without forking its worker lifecycle."""
     for old, new in (
         ("def build_app_from_args(args):", "def build_app_from_args(args, *, template_factory=ChatTemplate, "
-         "chat_factory=legacy.MuseGlimmerServingChat):"),
+         "chat_factory=legacy.MuseGlimmerServingChat, worker_env=None):"),
+        ("                _worker_command(args),\n", "                _worker_command(args),\n                env=worker_env,\n"),
         ("    template = ChatTemplate(\n", "    template = template_factory(\n"),
         ("                yield legacy.MuseGlimmerServingChat(\n", "                yield chat_factory(\n"),
     ):
