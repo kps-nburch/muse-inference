@@ -308,6 +308,7 @@ def test_workflow_requires_all_tests_before_publish():
         assert key in workflow["on"]["workflow_dispatch"]["inputs"]
         expected_input = "${{ inputs." + key + " || vars.MUSE_INFERENCE_" + backend.upper() + "_MODEL_PATH }}"
         assert jobs[job]["with"]["model-path"] == expected_input
+        assert ("sm120-model-path" in jobs[job]["with"]) == (job == "linux")
         reusable = yaml.load((ROOT / jobs[job]["uses"]).read_text(), Loader=yaml.BaseLoader)
         assert reusable["on"]["workflow_call"]["inputs"]["model-path"]["required"] == "true"
         build_steps = reusable["jobs"]["build"]["steps"]
@@ -324,19 +325,68 @@ def test_workflow_requires_all_tests_before_publish():
     assert mac["jobs"]["test"]["strategy"]["matrix"]["python"] == ["3.11", "3.13"]
 
 
-@pytest.mark.parametrize(("metal", "cuda", "allowed"), [
-    ("/models/Metal copy", "/models/CUDA copy", True), ("", "/models/cuda", False),
-    ("/models/metal", "", False), ("relative/metal", "/cuda", False), ("/metal", "relative/cuda", False),
+@pytest.mark.parametrize(("metal", "cuda", "sm120", "allowed"), [
+    ("/models/Metal copy", "/models/CUDA copy", "/models/SM120 copy", True),
+    ("", "/models/cuda", "/sm120", False), ("/models/metal", "", "/sm120", False),
+    ("/metal", "/cuda", "", False), ("relative/metal", "/cuda", "/sm120", False),
+    ("/metal", "relative/cuda", "/sm120", False), ("/metal", "/cuda", "relative/sm120", False),
 ])
-def test_release_plan_needs_two_absolute_smoke_paths(metal, cuda, allowed):
+def test_release_plan_needs_three_absolute_smoke_paths(metal, cuda, sm120, allowed):
     import yaml
 
     workflow = yaml.load((ROOT / ".github/workflows/wheel.yml").read_text(), Loader=yaml.BaseLoader)
     step = next(s for s in workflow["jobs"]["plan"]["steps"] if "METAL_MODEL" in s.get("env", {}))
     assert "!inputs.publish-to-pypi" in step["if"]
+    assert step["env"]["SM120_MODEL"] == (
+        "${{ inputs.cuda-sm120-model-path || vars.MUSE_INFERENCE_CUDA_SM120_MODEL_PATH }}"
+    )
     result = subprocess.run(["/bin/bash", "-eu", "-c", step["run"]],
-                            env={"METAL_MODEL": metal, "CUDA_MODEL": cuda}, capture_output=True)
+                            env={"METAL_MODEL": metal, "CUDA_MODEL": cuda, "SM120_MODEL": sm120},
+                            capture_output=True)
     assert (result.returncode == 0) is allowed
+
+
+def test_rtx5090_tests_mirror_a100_tests():
+    import yaml
+
+    def load(name):
+        return yaml.load((ROOT / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
+
+    linux, coordinator, standalone = load("linux_wheel.yml"), load("wheel.yml"), load("wheel-linux-cuda.yml")
+    source = "${{ inputs.cuda-sm120-model-path || vars.MUSE_INFERENCE_CUDA_SM120_MODEL_PATH }}"
+    assert coordinator["jobs"]["linux"]["with"]["sm120-model-path"] == source
+    assert coordinator["on"]["workflow_dispatch"]["inputs"]["cuda-sm120-model-path"]["required"] == "false"
+    assert standalone["jobs"]["linux"]["with"]["sm120-model-path"] == (
+        "${{ inputs.sm120-model-path || vars.MUSE_INFERENCE_CUDA_SM120_MODEL_PATH }}"
+    )
+    assert linux["on"]["workflow_call"]["inputs"]["sm120-model-path"]["required"] == "true"
+    a100, sm120 = linux["jobs"]["test"], linux["jobs"]["test-sm120"]
+    # Gating: the 5090 jobs belong to the same reusable workflow whose result `collect` requires.
+    assert sm120["needs"] == "build"
+    assert sm120["strategy"] == a100["strategy"]
+    # Never the build label: with no hardware filter, that runner would take the A100's jobs.
+    assert sm120["runs-on"] == ["self-hosted", "cuda-sm120-5090"]
+    assert "pull_request" in sm120["if"] and "head.repo.full_name == github.repository" in sm120["if"]
+    steps = sm120["steps"]
+    assert steps[0]["uses"].startswith("actions/checkout@")
+    assert steps[1]["run"] == "bash .github/scripts/shared-gpu.sh acquire"
+    assert steps[-1] == {"name": "Release the shared GPU", "if": "always()",
+                         "run": "bash .github/scripts/shared-gpu.sh release"}
+
+    def comparable(step):
+        step = {k: v for k, v in step.items() if k != "with" or not step.get("uses", "").startswith("actions/checkout@")}
+        if step.get("uses", "").startswith("actions/upload-artifact@"):
+            step = {**step, "with": {**step["with"], "name": step["with"]["name"].replace("-sm120", "")}}
+        if step.get("env", {}).get("MUSE_INFERENCE_MODEL_PATH"):
+            step = {**step, "env": {**step["env"], "MUSE_INFERENCE_MODEL_PATH": "${{ inputs.model-path }}"}}
+        return step
+
+    mirrored = [comparable(s) for s in steps[:1] + steps[2:-1] if "--check-model-only" not in s.get("run", "")]
+    assert mirrored == [comparable(s) for s in a100["steps"]]
+    smoke = next(s for s in steps if "packaging/smoke_wheel.py --model" in s.get("run", ""))
+    check = next(s for s in steps if "--check-model-only" in s.get("run", ""))
+    for step in (smoke, check):
+        assert step["env"]["MUSE_INFERENCE_MODEL_PATH"] == "${{ inputs.sm120-model-path }}"
 
 
 @pytest.mark.parametrize(("destination", "visibility", "reviewers", "ref", "allowed"), [

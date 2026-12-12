@@ -20,7 +20,8 @@ The shipped adapter in `python/src/muse_inference/glimmer.py` uses the pinned Gl
 | --- | --- |
 | [workflows/wheel.yml](workflows/wheel.yml) | Coordinate platform tests, collect verified artifacts, and publish the verified GitHub draft after any configured review. |
 | [workflows/mac_wheel.yml](workflows/mac_wheel.yml) | Build the Mac wheel, check installation on Python 3.11/3.13, run the full suite and a live Metal smoke test. |
-| [workflows/linux_wheel.yml](workflows/linux_wheel.yml) | Build and audit CUDA 13.2 wheels and run installation, full-suite and live GPU tests. |
+| [workflows/linux_wheel.yml](workflows/linux_wheel.yml) | Build and audit CUDA 13.2 wheels and run installation, full-suite and live GPU tests on the A100 and the RTX 5090. |
+| [scripts/shared-gpu.sh](scripts/shared-gpu.sh) | Take and release the RTX 5090 runner's shared GPU (host lock plus idle check, bounded wait). |
 | [workflows/wheel-linux-cuda.yml](workflows/wheel-linux-cuda.yml) | Validate Linux independently on a runner with a local CUDA export. |
 | [release-platforms.json](release-platforms.json) | Required platforms, runner labels, wheel tags, build workflow identities, and download-table descriptions. |
 | [../packaging/release.py](../packaging/release.py) | Artifact metadata, complete-set validation, provenance checks, upload retries and release notes. |
@@ -117,6 +118,95 @@ Keep any required outbound proxy, with both `no_proxy` and `NO_PROXY`
 including `localhost,127.0.0.1,::1`. Labels route jobs; they do not install or
 validate the hardware or toolchain.
 
+### RTX 5090 test runner (WSL)
+
+`linux_wheel.yml` also runs the Linux test jobs on an RTX 5090 (sm120): the
+same wheel artifact, Python 3.11 and 3.13, the same steps, and a native sm120
+export instead of the A100 export. These `test-sm120` jobs are part of the
+Linux platform result, so a failure blocks collection and publication exactly
+like an A100 test failure. They run only on the runner label
+`cuda-sm120-5090`. Never give that runner `linux-x86_64-cuda-13_2`: with no
+hardware filter set, it would also take the A100's build and test jobs.
+
+The 5090 is a shared desktop GPU. Each `test-sm120` job first takes the host
+lock named by `MUSE_INFERENCE_SHARED_GPU_LOCK` and waits until the GPU is idle:
+no compute process listed by `nvidia-smi` and at most
+`MUSE_INFERENCE_GPU_IDLE_MAX_MIB` (default 2048) of memory in use, which also
+catches Windows processes WSL cannot list. It logs the occupying PIDs, names
+and memory once a minute. The wait is bounded by
+`MUSE_INFERENCE_GPU_WAIT_MINUTES` (default 90); exceeding it fails the job.
+Everything else that uses this GPU must take the same file with `flock(1)`.
+The jobs never run for pull requests from forks; the release workflows are
+triggered only by dispatch and version tags.
+
+Setup inside the WSL distribution (Ubuntu 24.04, systemd enabled in
+`/etc/wsl.conf` with `[boot]` `systemd=true`), as the account that owns the
+smoke model and the lock file:
+
+1. Install `git`, `curl` and `util-linux` (`flock`). The test jobs need only the
+   NVIDIA driver from Windows (`/usr/lib/wsl/lib`), not a CUDA toolkit. WSL's
+   generated `/etc/hosts` maps `localhost` only to `127.0.0.1`, but the CLI
+   tests expect it to resolve to both loopbacks: set `generateHosts = false`
+   under `[network]` in `/etc/wsl.conf` and add `::1 localhost` to
+   `/etc/hosts`.
+2. A repository admin opens **Settings → Actions → Runners → New self-hosted
+   runner** (Linux, x64) and copies the registration token. Download and verify
+   the runner archive from that page into a dedicated directory, then:
+
+   ```sh
+   ./config.sh --url https://github.com/meta-models/muse-inference --token <TOKEN> \
+     --name <host>-rtx5090 --labels cuda-sm120-5090 --unattended
+   ```
+
+   The runner keeps GitHub's default `self-hosted`, `Linux` and `X64` labels.
+3. Write the listener environment to the runner directory's `.env`:
+
+   ```sh
+   MUSE_INFERENCE_SHARED_GPU_LOCK=/absolute/path/to/gpu.lock
+   TMPDIR=/absolute/path/on/ext4/with/space
+   no_proxy=localhost,127.0.0.1,::1
+   NO_PROXY=localhost,127.0.0.1,::1
+   ```
+
+   `.env` takes literal `KEY=VALUE` lines: no `export`, no `~` or `$VAR`
+   expansion. `config.sh` saves the configuring shell's `PATH` in `.path`;
+   make sure it contains `/usr/lib/wsl/lib` (for `nvidia-smi`), and drop
+   `/mnt/c/...` entries or set `appendWindowsPath=false` under `[interop]` in
+   `/etc/wsl.conf`. Restart the service after changing either file.
+4. Install and start the service so it survives reboots:
+
+   ```sh
+   sudo ./svc.sh install "$USER"
+   sudo ./svc.sh start
+   sudo ./svc.sh status
+   ```
+
+5. Keep the distribution running: WSL stops an idle distribution after about
+   15 seconds, even with systemd services. In `%UserProfile%\.wslconfig` set
+   `instanceIdleTimeout=-1` under `[general]`, and add a Windows Task Scheduler
+   task that runs at log on: `wsl.exe -d Ubuntu-24.04 --exec sleep infinity`.
+   A task set to run whether or not the user is logged on is not reliable with
+   the Store version of WSL. Disable sleep and hibernation on the desktop, and
+   expect Windows Update restarts to take the runner offline until the next
+   log on; queued jobs wait for it.
+6. Export the sm120 smoke model on the 5090 while holding the shared GPU lock.
+   Mirror the A100 smoke checkpoint: the same GGUF, the same ExecuTorch
+   revision and the same configuration, all recorded in its
+   `provenance.json` (today pytorch/executorch `799098d2`, `--forward-sizes 1,4`,
+   `--max-kv-seqs 16`, `export_solo` with `--kv-layout sequence`). Run the
+   export command from that file in an ExecuTorch checkout at that revision
+   with torch 2.15.0+cu132, and add `ET_CUDA_TARGET_SMEM_BYTES=101376
+   ATEN_CPU_CAPABILITY=avx2 TORCHINDUCTOR_CPP_MARCH=x86-64-v3` as in
+   **Reproducing the 17G text-solo export**. Check that the new
+   `provenance.json` reports compute capability `[12, 0]`, then set the
+   repository variable `MUSE_INFERENCE_CUDA_SM120_MODEL_PATH` to the export
+   directory. Re-export when the A100 smoke checkpoint changes.
+
+The image test pulls `glimmer_1_0` into the runner account's Hugging Face cache
+on first use; keep room for it.
+
+### Runner-local smoke models
+
 The generic installed-wheel smoke on both platforms requires an explicitly
 configured runner-local model; it never pulls a default. Supply an absolute
 `.pte` path or an export directory containing exactly one `.pte`. A CUDA
@@ -132,9 +222,10 @@ The wheel requires Python 3.11+, glibc 2.34+, an x86-64-v2 CPU for its native
 payload, and an NVIDIA driver supporting CUDA 13.2. The wheel tag encodes only
 the glibc ABI; the CPU and GPU requirements are separate. Glimmer 1.0's
 AOTInductor checkpoints require an x86-64-v3 CPU. The validated hardware is an
-80 GB A100 (sm80). Ada, RTX 5090 and other architectures are not validated:
-claim support only after a prefill and live-generation test on that
-architecture.
+80 GB A100 (sm80). The release workflow also tests every Linux wheel on an
+RTX 5090 (sm120) with a native sm120 export. Ada and other architectures are
+not validated: claim support only after a prefill and live-generation test on
+that architecture.
 
 Auditwheel repairs the raw wheel to `manylinux_2_34_x86_64` and verifies the
 glibc ABI. Its ISA check is disabled because it assumes x86-64-v1;
@@ -171,6 +262,10 @@ Known gap: no CI job sends a full-length request. The smoke test caps context
 at 4,096 tokens, and the image test uses the catalog context with short
 prompts. Verify a near-128K request manually on the A100 before claiming
 full-length coverage.
+
+The RTX 5090 jobs run the same steps. Their live smoke uses the native sm120
+export from `MUSE_INFERENCE_CUDA_SM120_MODEL_PATH`; the image test pulls the
+same catalog checkpoint as the A100.
 
 ### Reproducing the 17G text-solo export
 
@@ -241,16 +336,19 @@ Push a review branch containing these workflows, then:
 ```sh
 gh workflow run wheel.yml --ref YOUR_BRANCH \
   -f metal-model-path=/absolute/path/on/mac/metal-export \
-  -f cuda-model-path=/absolute/path/on/linux/cuda-export
+  -f cuda-model-path=/absolute/path/on/linux/cuda-export \
+  -f cuda-sm120-model-path=/absolute/path/on/rtx5090/sm120-export
 gh run list --workflow wheel.yml --branch YOUR_BRANCH
 python packaging/release_runner.py RUN_ID
 ```
 
 This runs enabled platform builds, full tests, live smoke tests, attestations,
-and collection. A branch run cannot publish. Both persistent runners pick up
+and collection. A branch run cannot publish. All persistent runners pick up
 their jobs automatically; `release_runner.py RUN_ID` only watches the run.
 
-Validate Linux independently with a local export on the runner host:
+Validate Linux independently with a local export on the runner host. This
+also runs the RTX 5090 tests, so it needs that runner online and an sm120
+export (`-f sm120-model-path=...` or `MUSE_INFERENCE_CUDA_SM120_MODEL_PATH`):
 
 ```sh
 gh workflow run wheel-linux-cuda.yml --ref YOUR_BRANCH -f model-path=/absolute/path/to/cuda-export
@@ -258,18 +356,19 @@ gh run list --workflow wheel-linux-cuda.yml --branch YOUR_BRANCH
 python packaging/release_runner.py RUN_ID
 ```
 
-For a tagged release, configure **both** repository Actions variables:
-`MUSE_INFERENCE_METAL_MODEL_PATH` (path on the Mac) and
-`MUSE_INFERENCE_CUDA_MODEL_PATH` (path on the Linux runner). A branch rehearsal
-can supply either path via its dispatch input instead. An absolute path is
+For a tagged release, configure **all three** repository Actions variables:
+`MUSE_INFERENCE_METAL_MODEL_PATH` (path on the Mac),
+`MUSE_INFERENCE_CUDA_MODEL_PATH` (path on the Linux runner) and
+`MUSE_INFERENCE_CUDA_SM120_MODEL_PATH` (path on the RTX 5090 runner). A branch
+rehearsal can supply any of them via its dispatch input instead. An absolute path is
 mandatory for each platform; the runner checks the export before compiling.
 PyPI-only promotion does not build or smoke-test, so it needs neither path.
 The separate CUDA image regression still tests the catalog's `pull` and `serve`
 semantics; it never supplies a missing path for the generic wheel smoke.
 
 The Linux workflow builds and attests the wheel, tests installation on Python
-3.11 and 3.13, and runs the live smoke and image tests on Python 3.13. It
-uploads the `muse-inference-linux-x86_64-cuda-13_2` Actions artifact. Wheel
+3.11 and 3.13 on the A100 and the RTX 5090, and runs the live smoke and image
+tests on Python 3.13 on both. It uploads the `muse-inference-linux-x86_64-cuda-13_2` Actions artifact. Wheel
 ABI, checker coverage, and live-test details are in **Linux CUDA** above.
 Shared releases record manifests and checksums through the coordinator's
 artifact contract.
@@ -296,7 +395,7 @@ gh run list --workflow wheel.yml --branch "v${release_version}"
 python packaging/release_runner.py RUN_ID
 ```
 
-Keep both runners online. Jobs can begin as machines become available, but
+Keep all runners online. Jobs can begin as machines become available, but
 publication waits for both platforms to pass. A missing runner leaves its job
 queued rather than silently dropping a platform.
 

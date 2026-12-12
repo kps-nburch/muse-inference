@@ -10,6 +10,10 @@ on:
         description: Absolute CUDA export directory on the Linux runner host
         type: string
         required: true
+      sm120-model-path:
+        description: Absolute SM120 CUDA export on the RTX 5090 runner (defaults to MUSE_INFERENCE_CUDA_SM120_MODEL_PATH)
+        type: string
+        required: false
 permissions:
   contents: read
   id-token: write
@@ -24,3 +28,4 @@ jobs:
       coordinated: false
       hardware-label: ${{ inputs.cuda-hardware-label || vars.MUSE_INFERENCE_CUDA_HARDWARE_LABEL }}
       model-path: ${{ inputs.model-path }}
+      sm120-model-path: ${{ inputs.sm120-model-path || vars.MUSE_INFERENCE_CUDA_SM120_MODEL_PATH }}

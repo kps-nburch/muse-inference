@@ -24,6 +24,10 @@ on:
         description: Absolute local CUDA .pte or export directory (or configure MUSE_INFERENCE_CUDA_MODEL_PATH)
         type: string
         required: false
+      cuda-sm120-model-path:
+        description: Absolute SM120 CUDA .pte or export directory on the RTX 5090 runner (or configure MUSE_INFERENCE_CUDA_SM120_MODEL_PATH)
+        type: string
+        required: false
   push:
     tags: ["v*"]
 
@@ -82,14 +86,15 @@ jobs:
             echo "::error::Configure at least one required reviewer for the $RELEASE_ENVIRONMENT environment."
             exit 1
           fi
-      - name: Require both smoke model paths for builds
+      - name: Require all smoke model paths for builds
         if: ${{ !inputs.publish-to-pypi }}
         env:
           METAL_MODEL: ${{ inputs.metal-model-path || vars.MUSE_INFERENCE_METAL_MODEL_PATH }}
           CUDA_MODEL: ${{ inputs.cuda-model-path || vars.MUSE_INFERENCE_CUDA_MODEL_PATH }}
+          SM120_MODEL: ${{ inputs.cuda-sm120-model-path || vars.MUSE_INFERENCE_CUDA_SM120_MODEL_PATH }}
         run: |
-          if [[ "$METAL_MODEL" != /* || "$CUDA_MODEL" != /* ]]; then
-            echo '::error::Both Metal and CUDA smoke models need absolute paths. Supply metal-model-path and cuda-model-path, or set MUSE_INFERENCE_METAL_MODEL_PATH and MUSE_INFERENCE_CUDA_MODEL_PATH.'
+          if [[ "$METAL_MODEL" != /* || "$CUDA_MODEL" != /* || "$SM120_MODEL" != /* ]]; then
+            echo '::error::The Metal, CUDA and SM120 smoke models need absolute paths. Supply metal-model-path, cuda-model-path and cuda-sm120-model-path, or set MUSE_INFERENCE_METAL_MODEL_PATH, MUSE_INFERENCE_CUDA_MODEL_PATH and MUSE_INFERENCE_CUDA_SM120_MODEL_PATH.'
             exit 1
           fi
       - id: plan
@@ -114,6 +119,7 @@ jobs:
     with:
       hardware-label: ${{ inputs.cuda-hardware-label || vars.MUSE_INFERENCE_CUDA_HARDWARE_LABEL }}
       model-path: ${{ inputs.cuda-model-path || vars.MUSE_INFERENCE_CUDA_MODEL_PATH }}
+      sm120-model-path: ${{ inputs.cuda-sm120-model-path || vars.MUSE_INFERENCE_CUDA_SM120_MODEL_PATH }}
     permissions:
       contents: read
       id-token: write
