@@ -63,6 +63,20 @@ glimmer_1_0:
           directory: muse-glimmer-k-quant-dynamic-128K-text-solo-cuda
           files: [muse-glimmer-k-quant-dynamic-128K-text-solo-cuda.pte, aoti_cuda_blob.ptd]
           dflash: false
+    native:
+      platform: linux-x86_64
+      default_variant: muse-glimmer-k-quant-17G-128K-native
+      variants:
+        muse-glimmer-k-quant-17G-128K-native:
+          repo_id: executorch-test/Muse-Glimmer-30B-ExecuTorch-PTN
+          revision: e0f9bbade2509ae2dece9d00db322b626ea1597a
+          directory: muse-glimmer-k-quant-17G-128K-native
+          files: [muse-glimmer-k-quant-17G-128K-native.ptn, dflash.ptn]
+          sha256:
+            muse-glimmer-k-quant-17G-128K-native.ptn: 1b8a8afe0849d99bc2e04dc91f52ac0b004163d7602d6b9ed4c1c25230e97836
+            dflash.ptn: 388d08cd2e0cb0784e5c16db9bf5e3d651f42c01417f3922e728ac1b53bf36b2
+          dflash: true
+          dflash_n_draft: 7
     metal:
       platform: darwin-arm64
       default_variant: muse-glimmer-k-quant-17G-128K-text-image-dflash2-metal
