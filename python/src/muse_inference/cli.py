@@ -10,7 +10,7 @@ from .resources import resource_path
 
 CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
 #: Settings a running server does not advertise: script mode reuses one only when none is set.
-UNADVERTISED_SETTINGS = frozenset({"tokenizer", "kv_storage", "helion_attention"})
+UNADVERTISED_SETTINGS = frozenset({"tokenizer", "kv_storage", "helion_attention", "device_optimized_linears"})
 
 
 def tokenizer_folder(value: str) -> str:
@@ -131,6 +131,10 @@ by the client on each request.""",
         "--helion-attention", action=argparse.BooleanOptionalAction, default=None,
         help=f"Mac: run the built-in Helion attention kernels on an Apple M5 Max (default: {default_value('helion_attention')})",
     )
+    command.add_argument(
+        "--device-optimized-linears", action=argparse.BooleanOptionalAction, default=None,
+        help=f"Mac: run the Helion linear kernels a model was exported with (default: {default_value('device_optimized_linears')})",
+    )
     return root
 
 
@@ -194,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
             from .launch import launch_script, reusable_server
 
             # A running server advertises a model ID, not which tokenizer, KV storage or
-            # Helion setting it serves with, so a request for any of them starts its own.
+            # Helion settings it serves with, so a request for any of them starts its own.
             if (
                 settings.model is None
                 and not values.keys() & UNADVERTISED_SETTINGS

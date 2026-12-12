@@ -50,6 +50,12 @@ dflash = true
 # attention everywhere. Other Macs ignore it.
 helion_attention = true
 
+# Device-optimized linears (Helion linear kernels): a model exported with them
+# (for one chip, e.g. the Apple M5 Max) runs them there in place of the 8da4w
+# linears, which it carries beside them. false runs those linears everywhere.
+# Models without them ignore it.
+device_optimized_linears = true
+
 # KV storage of the full-attention layers (the windowed layers stay unquantized):
 # "q4_gs32_zpf16" keeps them in 4 bits, about a third of the memory, and on an
 # Apple M5 Max runs the 4-bit Helion attention kernels. Unset keeps them unquantized.

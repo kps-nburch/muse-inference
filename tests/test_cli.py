@@ -241,6 +241,7 @@ def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_pat
         (["--kv-storage", "q4_gs32_zpf16"], None),
         (["--no-helion-attention"], None),
         (["--helion-attention"], None),
+        (["--no-device-optimized-linears"], None),
         ([], 'kv_storage = "q4_gs32_zpf16"\n'),
         ([], "[backends.metal]\nhelion_attention = false\n[backends.cuda]\nhelion_attention = false\n"),
     ],
