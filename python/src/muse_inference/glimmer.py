@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import platform
 from pathlib import Path
 
@@ -65,12 +66,28 @@ def server_options(model: Path, settings: Settings) -> list[str]:
         options.extend(["--pos-embed-path", str(model.with_name("pos_embed.bin"))])
     if settings.dflash:
         options.extend(["--dflash", "--dflash-n-draft", str(settings.dflash_n_draft)])
+    if settings.kv_storage is not None:
+        options.extend(["--kv-storage", settings.kv_storage])
     return options
+
+
+#: The Mac worker runs its built-in Helion attention kernels only with this set
+#: to 1. Each app starts its worker with it set from its helion_attention setting.
+HELION_CACHE_KERNELS_ENV = "ET_MLX_ENABLE_HELION_CACHE_KERNELS"
+
+
+def worker_environment(settings: Settings) -> dict[str, str] | None:
+    """The environment an app starts its worker with: this process's, with the
+    Helion attention setting on a Mac. None (elsewhere) inherits it unchanged."""
+    if platform.system() != "Darwin":
+        return None
+    return {**os.environ, HELION_CACHE_KERNELS_ENV: "1" if settings.helion_attention else "0"}
 
 
 def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_sessions: bool):
     from ._vendor.glimmer import serve_batching as serving
 
+    worker_env = worker_environment(settings)
     options = [*server_options(model, settings), "--api-dialect", api_dialect]
     if evict_idle_sessions:
         options.append("--evict-idle-sessions")
@@ -78,7 +95,9 @@ def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_s
     # The released 1.0 server used ExecuTorch's patched template (not the HF file).
     # Keep that exact renderer and normalization only for the bundled 1.0 directory.
     if Path(args.hf_tokenizer).resolve() == resource_path("tokenizers/glimmer_1_0").resolve():
-        return serving.build_app_from_args(args)
+        return serving.build_app_from_args(args, worker_env=worker_env)
     from ._glimmer_chat import SelectedTemplate, SelectedTemplateChat
 
-    return serving.build_app_from_args(args, template_factory=SelectedTemplate, chat_factory=SelectedTemplateChat)
+    return serving.build_app_from_args(
+        args, template_factory=SelectedTemplate, chat_factory=SelectedTemplateChat, worker_env=worker_env
+    )

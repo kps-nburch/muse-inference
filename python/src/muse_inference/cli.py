@@ -9,6 +9,8 @@ from .config import Settings, config_overrides, load_defaults, load_settings
 from .resources import resource_path
 
 CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
+#: Settings a running server does not advertise: script mode reuses one only when none is set.
+UNADVERTISED_SETTINGS = frozenset({"tokenizer", "kv_storage", "helion_attention"})
 
 
 def tokenizer_folder(value: str) -> str:
@@ -120,6 +122,15 @@ by the client on each request.""",
         help=f"Speculative decoding; requires a matching model (default: selected model's mode, otherwise {dflash_mode})",
     )
     command.add_argument("--dflash-n-draft", type=int, help=f"Draft tokens per step; 0 uses the model's maximum (default: {default_value('dflash_n_draft')})")
+    command.add_argument(
+        "--kv-storage",
+        choices=["fp32", "q4_gs32_zpf16", "q4_1"],
+        help="KV storage of the full-attention layers; q4_gs32_zpf16 keeps them in 4 bits (default: the worker's, unquantized on Mac)",
+    )
+    command.add_argument(
+        "--helion-attention", action=argparse.BooleanOptionalAction, default=None,
+        help=f"Mac: run the built-in Helion attention kernels on an Apple M5 Max (default: {default_value('helion_attention')})",
+    )
     return root
 
 
@@ -182,8 +193,13 @@ def main(argv: list[str] | None = None) -> int:
         if script is not None:
             from .launch import launch_script, reusable_server
 
-            # A running server advertises a model ID, not which tokenizer it loaded.
-            if settings.model is None and "tokenizer" not in values and reusable_server(settings, expected_id=values.get("model_id")):
+            # A running server advertises a model ID, not which tokenizer, KV storage or
+            # Helion setting it serves with, so a request for any of them starts its own.
+            if (
+                settings.model is None
+                and not values.keys() & UNADVERTISED_SETTINGS
+                and reusable_server(settings, expected_id=values.get("model_id"))
+            ):
                 return launch_script(None, settings, script, script_args)
         check_platform()
         if settings.model:

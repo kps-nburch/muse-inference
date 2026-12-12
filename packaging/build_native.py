@@ -85,6 +85,25 @@ def check_macos(minimum: str) -> None:
             )
 
 
+# Helion attention kernels for the worker's off-graph KV cache, pinned for the
+# Apple M5 Max (BF16 and 4-bit K/V). The runtime registers them for that GPU
+# only and runs them when ET_MLX_ENABLE_HELION_CACHE_KERNELS=1, which the server
+# sets by default; every other call keeps MLX's attention.
+HELION_CACHE_KERNELS = (
+    "examples/models/muse-glimmer/helion_kernels/m5_max_offgraph_bf16_kernels.cpp",
+    "examples/models/muse-glimmer/helion_kernels/m5_max_offgraph_q4_kernels.cpp",
+)
+
+
+def helion_cache_kernel_sources(executorch: Path) -> str:
+    """The ET_MLX_CACHE_KERNEL_SOURCES list the Mac worker builds in."""
+    sources = [executorch / name for name in HELION_CACHE_KERNELS]
+    missing = [str(path) for path in sources if not path.is_file()]
+    if missing:
+        raise RuntimeError(f"ExecuTorch checkout lacks the Helion attention kernels: {', '.join(missing)}")
+    return ";".join(str(path) for path in sources)
+
+
 def main(*, editable: bool = False) -> None:
     target = (platform.system(), platform.machine())
     if target not in {("Darwin", "arm64"), ("Linux", "x86_64")}:
@@ -200,6 +219,7 @@ def main(*, editable: bool = False) -> None:
                 f"-DCMAKE_OSX_DEPLOYMENT_TARGET={minimum}",
                 "-DCMAKE_OSX_ARCHITECTURES=arm64",
                 "-DEXECUTORCH_BUILD_CUDA=OFF",
+                f"-DET_MLX_CACHE_KERNEL_SOURCES={helion_cache_kernel_sources(snapshot)}",
             ]
         )
         run(

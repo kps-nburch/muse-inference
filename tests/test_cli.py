@@ -235,6 +235,39 @@ def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_pat
     assert chosen == model and settings.tokenizer == str(resource_path("tokenizers/glimmer_1_5"))
 
 
+@pytest.mark.parametrize(
+    ("flags", "config"),
+    [
+        (["--kv-storage", "q4_gs32_zpf16"], None),
+        (["--no-helion-attention"], None),
+        (["--helion-attention"], None),
+        ([], 'kv_storage = "q4_gs32_zpf16"\n'),
+        ([], "[backends.metal]\nhelion_attention = false\n[backends.cuda]\nhelion_attention = false\n"),
+    ],
+)
+def test_requested_serving_settings_start_own_script_server(tmp_path, monkeypatch, flags, config):
+    # A running server cannot show its KV storage or Helion setting, so a script
+    # asking for either must not reuse one that may run with the other.
+    from muse_inference import download, launch
+
+    model = tmp_path / "selected.pte"
+    model.touch()
+    script = tmp_path / "run.py"
+    script.touch()
+    pulled = Mock(path=model)
+    pulled.model_dump.return_value = {}
+    monkeypatch.setattr(download, "default_model", lambda: pulled)
+    monkeypatch.setattr(launch, "reusable_server", Mock(side_effect=AssertionError("cannot be verified")))
+    start = Mock(return_value=0)
+    monkeypatch.setattr(launch, "launch_script", start)
+    if config is not None:
+        path = tmp_path / "config.toml"
+        path.write_text(config)
+        flags = [*flags, "--config", str(path)]
+    assert main(["serve", *flags, str(script)]) == 0
+    assert start.call_args.args[0] == model
+
+
 def test_invalid_tokenizer_flag_explains_directory_requirement(tmp_path, capsys):
     with pytest.raises(SystemExit) as error:
         main(["serve", "--tokenizer", str(tmp_path)])
