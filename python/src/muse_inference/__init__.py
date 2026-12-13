@@ -3,4 +3,4 @@
 from .client import Client
 
 __all__ = ["Client", "__version__"]
-__version__ = "0.1.0rc1"
+__version__ = "0.1.0rc2"
