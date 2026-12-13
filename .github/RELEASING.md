@@ -183,10 +183,14 @@ smoke model and the lock file:
 
 5. Keep the distribution running: WSL stops an idle distribution after about
    15 seconds, even with systemd services. In `%UserProfile%\.wslconfig` set
-   `instanceIdleTimeout=-1` under `[general]`, and add a Windows Task Scheduler
-   task that runs at log on: `wsl.exe -d Ubuntu-24.04 --exec sleep infinity`.
-   A task set to run whether or not the user is logged on is not reliable with
-   the Store version of WSL. Disable sleep and hibernation on the desktop, and
+   `instanceIdleTimeout=-1` under `[general]`, and start
+   `wsl.exe -d Ubuntu-24.04 --exec sleep infinity` at log on. Without admin
+   rights, put a one-line script in the Startup folder
+   (`shell:startup\wsl-keepalive.vbs`:
+   `CreateObject("WScript.Shell").Run "wsl.exe -d Ubuntu-24.04 --exec sleep infinity", 0, False`);
+   a Task Scheduler log-on task also works but needs admin. A task set to run
+   whether or not the user is logged on is not reliable with the Store version
+   of WSL. Disable sleep and hibernation on the desktop, and
    expect Windows Update restarts to take the runner offline until the next
    log on; queued jobs wait for it.
 6. Export the sm120 smoke model on the 5090 while holding the shared GPU lock.
