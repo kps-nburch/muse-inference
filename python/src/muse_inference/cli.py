@@ -14,7 +14,7 @@ CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
 UNADVERTISED_SETTINGS = frozenset({
     "tokenizer", "kv_storage", "helion_kernels", "helion_attention", "device_optimized_linears", "native_device",
     "native_dflash_on_cpu", "dflash_draft", "native_dflash_stats", "native_dflash_max_verify_rows",
-    "native_cpu_threads", "native_kv_storage",
+    "native_cpu_threads", "native_kv_storage", "native_vision_ptn",
 })
 
 
@@ -166,6 +166,7 @@ by the client on each request.""",
         help="KV cache of .ptn models: fp16 is unquantized (F16 on a GPU); q4_1 packs the full-attention "
         f"layers in Q4_1 and needs a launcher that supports it (default: {default_value('native_kv_storage')})",
     )
+    command.add_argument("--native-vision-ptn", metavar="PATH", help="Vision package for image prompts to a .ptn model, exported from the same model")
     command.add_argument(
         "--native-dflash-on-cpu", action=argparse.BooleanOptionalAction, default=None,
         help=f"DFlash for .ptn models on the CPU, where it can be slower (default: {cpu_dflash_mode})",

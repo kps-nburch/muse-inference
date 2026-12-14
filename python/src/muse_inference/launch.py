@@ -15,7 +15,8 @@ import httpx
 
 from .catalog import load_catalog
 from .config import Settings
-from .runtime import bind_server, serve, supports_images
+from .glimmer import accepts_images
+from .runtime import bind_server, serve
 
 STARTUP_TIMEOUT = 300
 
@@ -90,7 +91,8 @@ def launch_agent(model: Path, settings: Settings, name: str) -> int:
 
     origin = _origin(settings)
     env = dict(os.environ)
-    input_modalities = ["text", "image"] if supports_images(model) else ["text"]
+    images = accepts_images(model, settings)
+    input_modalities = ["text", "image"] if images else ["text"]
     efforts = settings.reasoning_efforts
     output_limit = max(1, min(32768, settings.context // 4))
     if name == "muse":
