@@ -20,6 +20,8 @@ from email.parser import Parser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# A PEP 440 local version label, kept lowercase so it is already normalized.
+LOCAL_VERSION = re.compile(r"[a-z0-9]+(?:\.[a-z0-9]+)*")
 
 
 def command(*args: str) -> str:
@@ -37,19 +39,45 @@ def platforms() -> dict:
     entries = json.loads((ROOT / ".github/release-platforms.json").read_text())
     if not entries:
         raise ValueError("At least one release platform is required")
-    tags = set()
+    tags = {}
     for name, entry in entries.items():
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
             raise ValueError(f"Invalid platform identifier: {name}")
+        local = entry.get("local_version")
+        if local is not None and not (isinstance(local, str) and LOCAL_VERSION.fullmatch(local)):
+            raise ValueError(f"Invalid local version for {name}: {local!r}")
+        # Installers compare numeric segments as numbers, so rocm10.00 would be the same wheel as rocm10.0.
+        if local is not None and any(part.isdigit() and part != str(int(part)) for part in local.split(".")):
+            raise ValueError(f"Noncanonical local version for {name}: {local!r}")
+        quickstart = entry.get("quickstart")
+        if quickstart is not None and not (
+            isinstance(quickstart, list) and quickstart and all(isinstance(line, str) and line.strip() for line in quickstart)
+        ):
+            raise ValueError(f"Invalid quickstart for {name}: expected a list of commands")
+        # Wheels of one version must not compete for a platform. A local version gives a
+        # GitHub-only wheel its own version, so it may share a tag with a PyPI wheel.
         expanded = wheel_tags(entry["wheel_tag"])
-        if expanded & tags:
+        if local is not None and any(not re.match(r"py3-none-(?:many)?linux_", tag) for tag in expanded):
+            raise ValueError(f"Only Linux rows may set a local version: {name}")
+        seen = tags.setdefault(local, set())
+        if expanded & seen:
             raise ValueError(f"Overlapping or duplicate wheel tag: {entry['wheel_tag']}")
         if not entry["runner"] or entry["runner"][0] != "self-hosted":
             raise ValueError(f"Expected self-hosted runner labels for {name}")
         if not re.fullmatch(r"[a-z_]+\.yml", entry["workflow"]):
             raise ValueError(f"Invalid build workflow for {name}")
-        tags.update(expanded)
+        seen.update(expanded)
     return entries
+
+
+def wheel_version(version: str, entry: dict) -> str:
+    local = entry.get("local_version")
+    return f"{version}+{local}" if local else version
+
+
+def pypi_platforms() -> dict:
+    """PyPI refuses local versions, so rows that set one ship on GitHub Releases only."""
+    return {name: entry for name, entry in platforms().items() if not entry.get("local_version")}
 
 
 def context() -> dict:
@@ -72,8 +100,10 @@ def digest(path: Path) -> str:
 
 
 def inspect_wheel(wheel: Path, platform: str, release: dict) -> dict:
-    tag = platforms()[platform]["wheel_tag"]
-    expected = f"muse_inference-{release['version']}-{tag}.whl"
+    entry = platforms()[platform]
+    tag = entry["wheel_tag"]
+    version = wheel_version(release["version"], entry)
+    expected = f"muse_inference-{version}-{tag}.whl"
     if wheel.name != expected:
         raise ValueError(f"Expected {expected}, got {wheel.name}")
     with zipfile.ZipFile(wheel) as archive:
@@ -84,7 +114,7 @@ def inspect_wheel(wheel: Path, platform: str, release: dict) -> dict:
             return archive.read(names[0]).decode()
 
         metadata = Parser().parsestr(one(".dist-info/METADATA"))
-        if metadata["Name"] != "muse-inference" or metadata["Version"] != release["version"]:
+        if metadata["Name"] != "muse-inference" or metadata["Version"] != version:
             raise ValueError(f"Package metadata differs from the release: {wheel.name}")
         headers = Parser().parsestr(one(".dist-info/WHEEL")).get_all("Tag", [])
         actual_tags = {value for header in headers for value in wheel_tags(header)}
@@ -200,6 +230,38 @@ def verify_release_assets(directory: Path, repo: str, tag: str, filenames: list[
                 raise ValueError(f"GitHub Release asset differs from tested bytes: {name}")
 
 
+def github_only_note(wheels: list[dict]) -> str:
+    if not any(platforms()[w["platform"]].get("local_version") for w in wheels):
+        return ""
+    return (
+        "\n\nWheels with a local version, such as `+rocm10.0`, are published here only. Install and "
+        "upgrade them from this page: `pip install -U muse-inference` replaces them with the next "
+        "PyPI release."
+    )
+
+
+def install_notes(manifest: dict, repo: str, tag: str) -> str:
+    """How to install each wheel: the shared quickstart, any platform's own, and the downloads."""
+    rows, own = [], []
+    for entry in manifest["wheels"]:
+        name = entry["platform"]
+        info = platforms()[name]
+        url = f"https://github.com/{repo}/releases/download/{tag}/{entry['filename']}"
+        rows.append(f"| `{name}` — {info['description']} | {info['requirements']} | [Prebuilt wheel]({url}) |")
+        if info.get("quickstart"):
+            own.append(f"For `{name}`, run instead:\n\n```sh\n" + "\n".join(info["quickstart"]) + "\n```\n\n")
+    return (
+        "Download the one wheel matching your platform into an empty directory, then run:\n\n"
+        "```sh\npython -m pip install ./muse_inference-*.whl\n"
+        "muse-inference pull glimmer_1_0\nmuse-inference serve\n```\n\n"
+        + "".join(own)
+        + "### Prebuilt downloads\n\n"
+        "| Platform | Requirements | Download |\n| --- | --- | --- |\n"
+        + "\n".join(rows)
+        + github_only_note(manifest["wheels"])
+    )
+
+
 def github_release(directory: Path) -> None:
     from packaging.version import Version
 
@@ -220,18 +282,8 @@ def github_release(directory: Path) -> None:
     if existing and not existing["isDraft"]:
         verify_release_assets(directory, repo, tag, filenames)
         return
-    rows = []
-    for entry in manifest["wheels"]:
-        name = entry["platform"]
-        info = platforms()[name]
-        url = f"https://github.com/{repo}/releases/download/{tag}/{entry['filename']}"
-        rows.append(f"| `{name}` — {info['description']} | {info['requirements']} | [Prebuilt wheel]({url}) |")
     notes = (
-        "Download the one wheel matching your platform into an empty directory, then run:\n\n"
-        "```sh\npython -m pip install ./muse_inference-*.whl\n"
-        "muse-inference pull glimmer_1_0\nmuse-inference serve\n```\n\n### Prebuilt downloads\n\n"
-        "| Platform | Requirements | Download |\n| --- | --- | --- |\n"
-        + "\n".join(rows)
+        install_notes(manifest, repo, tag)
         + "\n\nThese wheels include the native runtime; no source build is needed. Model weights are downloaded separately.\n\n"
         f"[Build provenance](https://github.com/{repo}/attestations) · "
         f"[Release workflow](https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']})\n\n"
