@@ -308,7 +308,6 @@ def test_workflow_requires_all_tests_before_publish():
         assert key in workflow["on"]["workflow_dispatch"]["inputs"]
         expected_input = "${{ inputs." + key + " || vars.MUSE_INFERENCE_" + backend.upper() + "_MODEL_PATH }}"
         assert jobs[job]["with"]["model-path"] == expected_input
-        assert ("sm120-model-path" in jobs[job]["with"]) == (job == "linux")
         reusable = yaml.load((ROOT / jobs[job]["uses"]).read_text(), Loader=yaml.BaseLoader)
         assert reusable["on"]["workflow_call"]["inputs"]["model-path"]["required"] == "true"
         build_steps = reusable["jobs"]["build"]["steps"]
@@ -325,60 +324,71 @@ def test_workflow_requires_all_tests_before_publish():
     assert mac["jobs"]["test"]["strategy"]["matrix"]["python"] == ["3.11", "3.13"]
 
 
-@pytest.mark.parametrize(("metal", "cuda", "sm120", "allowed"), [
-    ("/models/Metal copy", "/models/CUDA copy", "/models/SM120 copy", True),
-    ("", "/models/cuda", "/sm120", False), ("/models/metal", "", "/sm120", False),
-    ("/metal", "/cuda", "", False), ("relative/metal", "/cuda", "/sm120", False),
-    ("/metal", "relative/cuda", "/sm120", False), ("/metal", "/cuda", "relative/sm120", False),
+@pytest.mark.parametrize(("metal", "cuda", "allowed"), [
+    ("/models/Metal copy", "/models/CUDA copy", True), ("", "/models/cuda", False),
+    ("/models/metal", "", False), ("relative/metal", "/cuda", False), ("/metal", "relative/cuda", False),
 ])
-def test_release_plan_needs_three_absolute_smoke_paths(metal, cuda, sm120, allowed):
+def test_release_plan_needs_two_absolute_smoke_paths(metal, cuda, allowed):
     import yaml
 
     workflow = yaml.load((ROOT / ".github/workflows/wheel.yml").read_text(), Loader=yaml.BaseLoader)
     step = next(s for s in workflow["jobs"]["plan"]["steps"] if "METAL_MODEL" in s.get("env", {}))
     assert "!inputs.publish-to-pypi" in step["if"]
-    assert step["env"]["SM120_MODEL"] == (
-        "${{ inputs.cuda-sm120-model-path || vars.MUSE_INFERENCE_CUDA_SM120_MODEL_PATH }}"
-    )
     result = subprocess.run(["/bin/bash", "-eu", "-c", step["run"]],
-                            env={"METAL_MODEL": metal, "CUDA_MODEL": cuda, "SM120_MODEL": sm120},
-                            capture_output=True)
+                            env={"METAL_MODEL": metal, "CUDA_MODEL": cuda}, capture_output=True)
     assert (result.returncode == 0) is allowed
 
 
-def test_rtx5090_tests_mirror_a100_tests():
+def test_rtx5090_tests_mirror_a100_tests_without_gating_releases():
     import yaml
 
     def load(name):
         return yaml.load((ROOT / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
 
-    linux, coordinator, standalone = load("linux_wheel.yml"), load("wheel.yml"), load("wheel-linux-cuda.yml")
-    source = "${{ inputs.cuda-sm120-model-path || vars.MUSE_INFERENCE_CUDA_SM120_MODEL_PATH }}"
-    assert coordinator["jobs"]["linux"]["with"]["sm120-model-path"] == source
-    assert coordinator["on"]["workflow_dispatch"]["inputs"]["cuda-sm120-model-path"]["required"] == "false"
-    assert standalone["jobs"]["linux"]["with"]["sm120-model-path"] == (
-        "${{ inputs.sm120-model-path || vars.MUSE_INFERENCE_CUDA_SM120_MODEL_PATH }}"
-    )
-    assert linux["on"]["workflow_call"]["inputs"]["sm120-model-path"]["required"] == "true"
-    a100, sm120 = linux["jobs"]["test"], linux["jobs"]["test-sm120"]
-    # Gating: the 5090 jobs belong to the same reusable workflow whose result `collect` requires.
-    assert sm120["needs"] == "build"
+    # The release and Linux validation workflows know nothing about the 5090: nothing in their
+    # runs waits for it, so it cannot hold up collection or publication.
+    for name in ("wheel.yml", "linux_wheel.yml", "wheel-linux-cuda.yml"):
+        text = (ROOT / ".github/workflows" / name).read_text().lower()
+        assert "sm120" not in text and "5090" not in text
+    linux, rtx = load("linux_wheel.yml"), load("wheel-linux-rtx5090.yml")
+    assert rtx["on"]["workflow_run"] == {
+        "workflows": [load("wheel.yml")["name"], load("wheel-linux-cuda.yml")["name"]], "types": ["completed"],
+    }
+    assert set(rtx["on"]) == {"workflow_run", "workflow_dispatch"}
+    assert rtx["on"]["workflow_dispatch"]["inputs"]["run-id"]["required"] == "true"
+    assert rtx["permissions"] == {"contents": "read", "actions": "read"}
+    assert rtx["env"] == linux["env"]
+    select, a100, sm120 = rtx["jobs"]["select"], linux["jobs"]["test"], rtx["jobs"]["test"]
+    assert set(rtx["jobs"]) == {"select", "test"}
+    # Selection runs on the coordinator Mac, so an offline 5090 cannot hide a skip.
+    assert '"self-hosted","darwin-arm64"' in select["runs-on"] and "5090" not in select["runs-on"]
+    for condition in ("github.event.workflow_run.conclusion != 'cancelled'",
+                      "github.event.workflow_run.head_repository.full_name == github.repository"):
+        assert condition in select["if"]
+    assert sm120["needs"] == "select" and sm120["if"] == "needs.select.outputs.test == 'true'"
     assert sm120["strategy"] == a100["strategy"]
     # Never the build label: with no hardware filter, that runner would take the A100's jobs.
     assert sm120["runs-on"] == ["self-hosted", "cuda-sm120-5090"]
-    assert "pull_request" in sm120["if"] and "head.repo.full_name == github.repository" in sm120["if"]
     steps = sm120["steps"]
     assert steps[0]["uses"].startswith("actions/checkout@")
+    assert steps[0]["with"] == {"ref": "${{ needs.select.outputs.sha }}", "persist-credentials": "false"}
     assert steps[1]["run"] == "bash .github/scripts/shared-gpu.sh acquire"
     assert steps[-1] == {"name": "Release the shared GPU", "if": "always()",
                          "run": "bash .github/scripts/shared-gpu.sh release"}
+    download = next(s for s in steps if s.get("uses", "").startswith("actions/download-artifact@"))
+    assert download["with"]["run-id"] == "${{ needs.select.outputs.run-id }}"
 
     def comparable(step):
-        step = {k: v for k, v in step.items() if k != "with" or not step.get("uses", "").startswith("actions/checkout@")}
-        if step.get("uses", "").startswith("actions/upload-artifact@"):
-            step = {**step, "with": {**step["with"], "name": step["with"]["name"].replace("-sm120", "")}}
+        step = dict(step)
+        uses = step.get("uses", "")
+        if uses.startswith("actions/checkout@"):
+            step.pop("with", None)
+        if uses.startswith("actions/download-artifact@"):
+            step["with"] = {k: v for k, v in step["with"].items() if k not in ("run-id", "github-token")}
+        if uses.startswith("actions/upload-artifact@"):
+            step["with"] = {**step["with"], "name": step["with"]["name"].replace("-sm120", "")}
         if step.get("env", {}).get("MUSE_INFERENCE_MODEL_PATH"):
-            step = {**step, "env": {**step["env"], "MUSE_INFERENCE_MODEL_PATH": "${{ inputs.model-path }}"}}
+            step["env"] = {**step["env"], "MUSE_INFERENCE_MODEL_PATH": "${{ inputs.model-path }}"}
         return step
 
     mirrored = [comparable(s) for s in steps[:1] + steps[2:-1] if "--check-model-only" not in s.get("run", "")]
@@ -386,7 +396,45 @@ def test_rtx5090_tests_mirror_a100_tests():
     smoke = next(s for s in steps if "packaging/smoke_wheel.py --model" in s.get("run", ""))
     check = next(s for s in steps if "--check-model-only" in s.get("run", ""))
     for step in (smoke, check):
-        assert step["env"]["MUSE_INFERENCE_MODEL_PATH"] == "${{ inputs.sm120-model-path }}"
+        assert step["env"]["MUSE_INFERENCE_MODEL_PATH"] == "${{ needs.select.outputs.model-path }}"
+
+
+@pytest.mark.parametrize(("model", "run", "artifacts", "code", "selected"), [
+    ("/models/SM120 copy", "abc\tmeta-models/muse\tpush\t.github/workflows/wheel.yml", "1", 0, True),
+    ("/sm120", "abc\tmeta-models/muse\tworkflow_dispatch\t.github/workflows/wheel-linux-cuda.yml", "1", 0, True),
+    ("", "abc\tmeta-models/muse\tpush\t.github/workflows/wheel.yml", "1", 0, False),
+    ("relative/sm120", "abc\tmeta-models/muse\tpush\t.github/workflows/wheel.yml", "1", 0, False),
+    ("/sm120", "abc\tmeta-models/muse\tworkflow_dispatch\t.github/workflows/wheel.yml", "0", 0, False),
+    ("/sm120", "abc\tsomeone/fork\tpush\t.github/workflows/wheel.yml", "1", 1, False),
+    ("/sm120", "abc\tmeta-models/muse\tpull_request\t.github/workflows/wheel.yml", "1", 1, False),
+    ("/sm120", "abc\tmeta-models/muse\tpush\t.github/workflows/other.yml", "1", 1, False),
+])
+def test_rtx5090_selection_skips_without_failing(tmp_path, model, run, artifacts, code, selected):
+    import yaml
+
+    workflow = yaml.load((ROOT / ".github/workflows/wheel-linux-rtx5090.yml").read_text(), Loader=yaml.BaseLoader)
+    step = workflow["jobs"]["select"]["steps"][0]
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "gh").write_text(
+        "#!/bin/bash\n"
+        f'if [[ "$2" == */artifacts* ]]; then echo {artifacts}; else printf \'{run}\\n\'; fi\n'
+    )
+    (fake / "gh").chmod(0o755)
+    output = tmp_path / "output"
+    output.touch()
+    result = subprocess.run(["/bin/bash", "-e", "-c", step["run"]], capture_output=True, text=True, env={
+        "PATH": f"{fake}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": "meta-models/muse",
+        "RUN_ID": "123", "SM120_MODEL": model, "ARTIFACT": step["env"]["ARTIFACT"],
+    })
+    assert result.returncode == code, result.stdout + result.stderr
+    lines = output.read_text().splitlines()
+    if code == 0:
+        assert ("test=true" in lines) is selected and ("test=false" in lines) is not selected
+    if selected:
+        assert {"run-id=123", "sha=abc", f"model-path={model}"} <= set(lines)
+    elif code == 0:
+        assert "::warning::RTX 5090 tests skipped" in result.stdout
 
 
 @pytest.mark.parametrize(("destination", "visibility", "reviewers", "ref", "allowed"), [
