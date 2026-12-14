@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -184,3 +185,83 @@ def test_parallel_failure_stops_other_workers_promptly():
     with pytest.raises(RuntimeError, match="worker failed"):
         smoke.parallel(server, 2, worker, [0, 1])
     assert stopped == [True]
+
+
+@pytest.mark.parametrize(("version", "serve_extra", "smoke_extra"), [
+    ("1.0", [], []),
+    ("1.5", ["--tokenizer", "tokenizers/glimmer_1_5"], ["--reasoning-effort", "low"]),
+])
+def test_wheel_smoke_model_version_selects_profile(tmp_path, monkeypatch, version, serve_extra, smoke_extra):
+    import muse_inference
+
+    wheel_spec = importlib.util.spec_from_file_location(
+        "smoke_wheel", Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"
+    )
+    wheel = importlib.util.module_from_spec(wheel_spec)
+    wheel_spec.loader.exec_module(wheel)
+    checkpoint = tmp_path / "model.pte"
+    checkpoint.write_bytes(b"test program")
+    checkpoint.with_name("aoti_cuda_blob.ptd").write_bytes(b"test weights")
+    monkeypatch.setattr(muse_inference, "__file__", str(Path(sys.prefix) / "muse_inference/__init__.py"))
+    commands = []
+
+    class Server:
+        pid = returncode = 0
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+    class Healthy:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def launch(command, **kwargs):
+        commands.append(command)
+        return Server()
+
+    def smoke_run(command, **kwargs):
+        commands.append(command)
+        raise RuntimeError("checked smoke command")
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(subprocess, "run", smoke_run)
+    monkeypatch.setattr(wheel, "build_opener", lambda *a: SimpleNamespace(open=lambda *a, **k: Healthy()))
+    monkeypatch.setattr(wheel.os, "killpg", lambda *a: None)
+    with pytest.raises(RuntimeError, match="checked smoke command"):
+        wheel.run(tmp_path / "reports", checkpoint, version)
+    serve, smoke_command = commands
+    # The 1.0 command is the one the CI workflows have always run.
+    assert serve[4:] == [
+        "serve", "--model", str(checkpoint), "--host", "127.0.0.1", "--port", serve[10],
+        "--context", "4096", "--concurrency", "4", "--prefix-cache-entries", "8",
+        "--prefix-checkpoint-prompt-end", "every", *serve_extra,
+    ]
+    assert smoke_command[smoke_command.index("--output") + 2:] == smoke_extra
+
+
+@pytest.mark.parametrize("effort", [None, "low"])
+def test_reasoning_effort_is_sent_only_when_requested(monkeypatch, effort):
+    server = smoke.Server("http://localhost:8000", "fixture", 10, effort)
+    bodies = []
+    reply = {"choices": [{"message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+             "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12,
+                       "prompt_tokens_details": {"cached_tokens": 0}}}
+
+    def request(method, path, body=None, expected_status=200):
+        bodies.append(body)
+        return io.BytesIO(json.dumps(reply).encode())
+
+    monkeypatch.setattr(server, "request", request)
+    server.chat("plain", "test-session", [{"role": "user", "content": "hi"}])
+    if effort is None:
+        assert "reasoning_effort" not in bodies[0]
+    else:
+        assert bodies[0]["reasoning_effort"] == effort

@@ -24,6 +24,7 @@ from threading import Lock
 from zipfile import ZipFile
 
 from muse_inference import Client, download, runtime
+from muse_inference.resources import resource_path
 
 VARIANTS = {f"muse-glimmer-k-quant-{q}-128K-text-image-dflash2-metal" for q in ("17G", "dynamic")}
 SYSTEM = "Reasoning strength: low. Follow the instructions in the question."
@@ -32,6 +33,37 @@ PREFIX = "This entry belongs to the catalog. " * 32
 # With this prompt and the packaged tokenizer, the 448×448 image occupies [256, 512).
 IMAGE_START = 256
 IMAGE_END = IMAGE_START + 256
+# Settings for a Muse Glimmer 1.5 export (--model-version 1.5). Its tokenizer folder carries the
+# 1.5 chat template, which defaults to xhigh reasoning; the smoke asks for low reasoning with the
+# request's reasoning_effort (not system text) and leaves room for the reasoning before the answer.
+GLIMMER_1_5 = {
+    "tokenizer": "tokenizers/glimmer_1_5",
+    "system": "Follow the instructions in the question.",
+    "options": {"temperature": 0, "max_tokens": 512, "reasoning_effort": "low"},
+}
+
+
+def image_span(tokenizer: str, system: str, question: str, reasoning_effort: str) -> tuple[int, int]:
+    """The 448×448 image's 256 tokens in this prompt, rendered and counted with the tokenizer.
+
+    The worker frames every image as <|image_start|>, its tokens, <|image_end|>. Unlike the 1.0
+    constants, the span starts after <|image_start|>: that token is the same for every image, so
+    a prefix-cache hit may include it (as on CUDA), but no image token after it.
+    """
+    from transformers import AutoTokenizer
+
+    hf = AutoTokenizer.from_pretrained(resource_path(tokenizer))
+    marker = "\x00image\x00"
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": PREFIX + marker + question},
+    ]
+    prompt = hf.apply_chat_template(
+        messages, add_generation_prompt=True, tokenize=False,
+        reasoning_effort=reasoning_effort, reasoning_strength=reasoning_effort,
+    )
+    start = len(hf.encode(prompt[: prompt.index(marker)] + "<|image_start|>", add_special_tokens=False))
+    return start, start + IMAGE_END - IMAGE_START
 
 
 def verify_install(wheel: Path) -> dict:
@@ -96,7 +128,7 @@ def png(rgb: tuple[int, int, int], level: int = 6) -> bytes:
     )
 
 
-def server_command(model: Path | None, entries: int | None, port: int) -> list[str]:
+def server_command(model: Path | None, entries: int | None, port: int, model_version: str = "1.0") -> list[str]:
     serve = [sys.executable, "-I", "-m", "muse_inference", "serve"]
     if model is None:
         return [*serve, "--port", str(port)]
@@ -127,15 +159,16 @@ def server_command(model: Path | None, entries: int | None, port: int) -> list[s
         "127.0.0.1",
         "--port",
         str(port),
+        *(["--tokenizer", GLIMMER_1_5["tokenizer"]] if model_version == "1.5" else []),
     ]
 
 
 @contextmanager
-def dedicated_server(model: Path | None, entries: int | None, out: Path):
+def dedicated_server(model: Path | None, entries: int | None, out: Path, model_version: str = "1.0"):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    command = server_command(model, entries, port)
+    command = server_command(model, entries, port, model_version)
     (out / "command.json").write_text(json.dumps(command, indent=2))
     log_path = out / "server.log"
     with log_path.open("wb") as log:
@@ -219,7 +252,8 @@ def check_color(answer: str, expected: str) -> None:
         raise ValueError(f"expected {expected!r}, got {answer!r}")
 
 
-def check_cache(rows: dict, entries: int) -> None:
+def check_cache(rows: dict, entries: int, span: tuple[int, int] = (IMAGE_START, IMAGE_END)) -> None:
+    image_start, image_end = span
     cold, exact, reencoded, shared, changed = (
         rows[k] for k in ("seed", "exact", "reencoded", "shared", "changed")
     )
@@ -233,18 +267,23 @@ def check_cache(rows: dict, entries: int) -> None:
         return
     if not all(r["cached"] == cold["prompt"] - 1 for r in (exact, reencoded)):
         raise ValueError(f"fresh sessions did not reuse the exact/re-encoded image: {rows}")
-    if not 0 < changed["cached"] <= IMAGE_START:
+    if not 0 < changed["cached"] <= image_start:
         raise ValueError(
             f"changed pixels must reuse only the preceding text, not the image: {rows}"
         )
-    if shared["cached"] < IMAGE_END:
+    if shared["cached"] < image_end:
         raise ValueError(
             f"changing only the short final question should retain the image prefix: {rows}"
         )
 
 
-def trial(port: int, entries: int, out: Path) -> str:
+def trial(port: int, entries: int, out: Path, model_version: str = "1.0") -> str:
     client = Client(base_url=f"http://127.0.0.1:{port}/v1", timeout=200)
+    if model_version == "1.5":
+        system, options = GLIMMER_1_5["system"], GLIMMER_1_5["options"]
+        span = image_span(GLIMMER_1_5["tokenizer"], system, QUESTION, options["reasoning_effort"])
+    else:
+        system, options, span = SYSTEM, {"temperature": 0, "max_tokens": 128}, (IMAGE_START, IMAGE_END)
     red = png((240, 8, 9))
     red2 = png((240, 8, 9), 1)
     blue = png((8, 11, 242))
@@ -254,7 +293,7 @@ def trial(port: int, entries: int, out: Path) -> str:
 
     def ask(sid: str, image: bytes, question: str, color: str) -> dict:
         messages = [
-            {"role": "system", "content": SYSTEM},
+            {"role": "system", "content": system},
             {
                 "role": "user",
                 "content": [
@@ -266,10 +305,11 @@ def trial(port: int, entries: int, out: Path) -> str:
         ]
         row = {"session": sid, "expected": color, "started": time.monotonic()}
         try:
-            reply = client.chat(messages, session_id=sid, temperature=0, max_tokens=128)
+            reply = client.chat(messages, session_id=sid, **options)
             row["finished"] = time.monotonic()
             choice = reply["choices"][0]
-            row["answer"] = choice["message"]["content"]
+            # The server omits content when a reply ends before its final answer.
+            row["answer"] = choice["message"].get("content")
             row["finish"] = choice["finish_reason"]
             row["prompt"] = reply["usage"]["prompt_tokens"]
             row["cached"] = reply["usage"]["prompt_tokens_details"]["cached_tokens"]
@@ -281,6 +321,8 @@ def trial(port: int, entries: int, out: Path) -> str:
             # Persist each result before validation, even if a sibling request fails.
             with log_lock, (out / "sessions.jsonl").open("a") as log:
                 print(json.dumps(row), file=log)
+        if not isinstance(row["answer"], str):
+            raise ValueError(f"reply has no final content; did it end inside the reasoning? {row}")
         if row["finish"] != "stop" or not 0 <= row["cached"] < row["prompt"]:
             raise ValueError(f"incomplete response or invalid cached token count: {row}")
         check_color(row["answer"], color)
@@ -311,11 +353,22 @@ def trial(port: int, entries: int, out: Path) -> str:
     # These are client call intervals: the worker may still process the requests serially.
     if max(rows[sid]["started"] for sid in pending) >= min(rows[sid]["finished"] for sid in pending):
         raise ValueError("expected four client requests in flight at the same time")
-    check_cache(rows, entries)
+    check_cache(rows, entries, span)
     for sid in pending:
         close_session(sid)
-    # Also cover the public image= convenience interface without warming the seed.
-    answer = client.generate(QUESTION, image=blue, system=SYSTEM, temperature=0, max_tokens=128)
+    if model_version == "1.5":
+        # generate() has no reasoning effort; send the request it would send, plus the effort.
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": [client.image_part(blue), {"type": "text", "text": QUESTION}]},
+        ]
+        choice = client.chat(messages, **options)["choices"][0]
+        answer = choice["message"].get("content")
+        if choice["finish_reason"] != "stop" or not isinstance(answer, str):
+            raise ValueError(f"reply has no final content; did it end inside the reasoning? {choice}")
+    else:
+        # Also cover the public image= convenience interface without warming the seed.
+        answer = client.generate(QUESTION, image=blue, system=SYSTEM, temperature=0, max_tokens=128)
     check_color(answer, "blue")
     return answer
 
@@ -332,6 +385,12 @@ def main():
         "--output", required=True, type=Path, help="new directory for logs and results"
     )
     parser.add_argument(
+        "--model-version",
+        choices=["1.0", "1.5"],
+        default="1.0",
+        help="Muse Glimmer version of --model; 1.5 serves the glimmer_1_5 tokenizer (default: 1.0)",
+    )
+    parser.add_argument(
         "--also-cache-off",
         action="store_true",
         help="repeat workload on a second fresh worker with 0 entries",
@@ -339,6 +398,8 @@ def main():
     args = parser.parse_args()
     if args.cuda_default and (sys.platform != "linux" or args.also_cache_off):
         parser.error("--cuda-default requires Linux and tests unmodified serving defaults")
+    if args.cuda_default and args.model_version != "1.0":
+        parser.error("--cuda-default pulls glimmer_1_0; pass a 1.5 export with --model")
     provenance = verify_install(args.wheel.resolve())
     output = args.output.absolute()
     output.mkdir(parents=True, exist_ok=False)
@@ -353,8 +414,8 @@ def main():
     for entries in [8, 0] if args.also_cache_off else [8]:
         out = output / f"cache-{entries}"
         out.mkdir()
-        with dedicated_server(model, entries, out) as port:
-            answer = trial(port, entries, out)
+        with dedicated_server(model, entries, out, args.model_version) as port:
+            answer = trial(port, entries, out, args.model_version)
         (out / "pass.json").write_text(
             json.dumps(
                 {"passed": True, "cache_entries": entries, "image_smoke_answer": answer}, indent=2

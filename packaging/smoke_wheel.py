@@ -15,6 +15,13 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
+# Extra serve and smoke_test.py arguments per Muse Glimmer version (--model-version). 1.5 needs
+# its own tokenizer folder (chat template) and an explicit low reasoning effort: the 1.5 template
+# defaults to xhigh, which does not finish within the smoke test's token budgets.
+MODEL_VERSIONS = {
+    "1.0": ([], []),
+    "1.5": (["--tokenizer", "tokenizers/glimmer_1_5"], ["--reasoning-effort", "low"]),
+}
 
 
 def check_model(model: Path) -> Path:
@@ -35,9 +42,10 @@ def check_model(model: Path) -> Path:
     return model
 
 
-def run(output: Path, model: Path) -> None:
+def run(output: Path, model: Path, model_version: str = "1.0") -> None:
     import muse_inference
 
+    serve_options, smoke_options = MODEL_VERSIONS[model_version]
     model = check_model(model)
     if not Path(muse_inference.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()):
         raise RuntimeError("Install the built wheel first; do not use an editable installation.")
@@ -63,7 +71,7 @@ def run(output: Path, model: Path) -> None:
             server = subprocess.Popen(
                 [*command, "serve", "--model", str(model), "--host", "127.0.0.1", "--port", str(port),
                  "--context", "4096", "--concurrency", "4", "--prefix-cache-entries", "8",
-                 "--prefix-checkpoint-prompt-end", "every"],
+                 "--prefix-checkpoint-prompt-end", "every", *serve_options],
                 cwd=home, env=env, stdout=log, stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
@@ -85,7 +93,7 @@ def run(output: Path, model: Path) -> None:
                 subprocess.run(
                     [sys.executable, "-I", str(ROOT / "scripts/smoke_test.py"),
                      "--base-url", url, "--requests", "8", "--concurrency", "4",
-                     "--output", str(output / "smoke.json")],
+                     "--output", str(output / "smoke.json"), *smoke_options],
                     cwd=home, env=env, check=True, timeout=600,
                 )
                 if server.poll() is not None:
@@ -117,6 +125,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=Path("reports/live"))
     parser.add_argument("--model", required=True, type=Path, help="absolute path to a local .pte or export directory")
     parser.add_argument("--check-model-only", action="store_true", help="validate the local export before building the wheel")
+    parser.add_argument("--model-version", choices=sorted(MODEL_VERSIONS), default="1.0",
+                        help="Muse Glimmer version of the export; 1.5 serves the glimmer_1_5 tokenizer (default: 1.0)")
     args = parser.parse_args()
     if args.check_model_only:
         try:
@@ -129,4 +139,4 @@ if __name__ == "__main__":
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupt)
-    run(args.output, args.model)
+    run(args.output, args.model, args.model_version)

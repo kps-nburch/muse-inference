@@ -192,3 +192,99 @@ def test_trial_logs_every_session_with_a_serial_server(tmp_path, monkeypatch, fa
         else:
             assert row["cached"] == cache[sid] and row["finish"] == "stop"
             assert row["answer"] == ("blue" if sid == "changed" and not failure else "red")
+
+
+def test_image_span_counts_the_prompt_and_the_image_start():
+    pytest.importorskip("transformers")
+    # The 1.0 prompt has the 256 text tokens IMAGE_START assumes, then the shared <|image_start|>.
+    assert smoke.image_span("tokenizers/glimmer_1_0", smoke.SYSTEM, smoke.QUESTION, "low") == (
+        smoke.IMAGE_START + 1, smoke.IMAGE_END + 1,
+    )
+    # A 1.5 export served this prompt as 654 tokens: changed pixels reused 382, a changed question 639.
+    assert smoke.image_span(
+        smoke.GLIMMER_1_5["tokenizer"], smoke.GLIMMER_1_5["system"], smoke.QUESTION, "low"
+    ) == (382, 638)
+
+
+@pytest.mark.parametrize(("case", "cached", "passes"), [
+    (None, None, True), ("changed", 383, False), ("shared", 637, False), ("changed", 0, False),
+])
+def test_1_5_cache_bounds(case, cached, passes):
+    rows = {
+        name: {"prompt": 650 if name == "shared" else 654, "cached": hit}
+        for name, hit in (("seed", 0), ("exact", 653), ("reencoded", 653), ("shared", 639), ("changed", 382))
+    }
+    if case:
+        rows[case]["cached"] = cached
+    if passes:
+        smoke.check_cache(rows, 8, (382, 638))
+    else:
+        with pytest.raises(ValueError):
+            smoke.check_cache(rows, 8, (382, 638))
+
+
+def test_1_5_image_server_uses_its_tokenizer(tmp_path, monkeypatch, vision_pte):
+    model = tmp_path / "model.pte"
+    model.write_bytes(vision_pte)
+    model.with_name("pos_embed.bin").touch()
+    model.with_name("aoti_cuda_blob.ptd").touch()
+    monkeypatch.setattr(smoke.sys, "platform", "linux")
+    assert "--tokenizer" not in smoke.server_command(model, 8, 1234)
+    cmd = smoke.server_command(model, 8, 1234, "1.5")
+    assert cmd[:-2] == smoke.server_command(model, 8, 1234)
+    assert cmd[-2:] == ["--tokenizer", "tokenizers/glimmer_1_5"]
+
+
+def test_cuda_default_rejects_1_5(monkeypatch, capsys):
+    monkeypatch.setattr(smoke.sys, "argv", [
+        "smoke_image_wheel.py", "--wheel", "x.whl", "--cuda-default", "--output", "out", "--model-version", "1.5",
+    ])
+    monkeypatch.setattr(smoke.sys, "platform", "linux")
+    with pytest.raises(SystemExit):
+        smoke.main()
+    assert "pulls glimmer_1_0" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("failure", [None, "reasoning-only"])
+def test_1_5_trial_sends_reasoning_effort_and_needs_final_content(tmp_path, monkeypatch, failure):
+    cache = {"seed": 0, "exact": 653, "reencoded": 653, "shared": 639, "changed": 382}
+    bodies = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, status, body):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def do_DELETE(self):
+            self.reply(200, {"closed": True})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            bodies.append(body)
+            sid = body.get("session_id")
+            message = {"role": "assistant", "reasoning_content": "thinking"}
+            if not failure:
+                message["content"] = "blue" if sid in (None, "changed") else "red"
+            self.reply(200, {
+                "choices": [{"message": message, "finish_reason": "length" if failure else "stop"}],
+                "usage": {"prompt_tokens": 654, "prompt_tokens_details": {"cached_tokens": cache.get(sid, 0)}},
+            })
+
+    monkeypatch.setattr(smoke, "image_span", lambda *args: (382, 638))
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            if failure:
+                with pytest.raises(ValueError, match="no final content"):
+                    smoke.trial(server.server_port, 8, tmp_path, "1.5")
+            else:
+                assert smoke.trial(server.server_port, 8, tmp_path, "1.5") == "blue"
+        finally:
+            server.shutdown()
+            thread.join()
+    assert len(bodies) == (1 if failure else 6)
+    for body in bodies:
+        assert body["reasoning_effort"] == "low" and body["max_tokens"] == 512 and body["temperature"] == 0
+        assert body["messages"][0] == {"role": "system", "content": "Follow the instructions in the question."}

@@ -81,10 +81,11 @@ def stream_response(response):
 
 
 class Server:
-    def __init__(self, base_url, model, timeout):
+    def __init__(self, base_url, model, timeout, reasoning_effort=None):
         self.base_url = base_url.rstrip("/").removesuffix("/v1")
         self.model = model
         self.timeout = timeout
+        self.options = {} if reasoning_effort is None else {"reasoning_effort": reasoning_effort}
         self.run_id = "smoke-" + uuid.uuid4().hex[:12]
         self.sessions = set()
         self.records = []
@@ -118,7 +119,7 @@ class Server:
         require(not self.stopping.is_set(), "Smoke test stopped after a failure or interrupt")
         body = {
             "model": self.model, "session_id": session, "messages": messages,
-            "temperature": 0.0, "max_tokens": max_tokens, "stream": stream,
+            "temperature": 0.0, "max_tokens": max_tokens, "stream": stream, **self.options,
         }
         if tools is not None:
             body.update(tools=tools, tool_choice=tool_choice, parallel_tool_calls=True)
@@ -209,7 +210,7 @@ def parallel(server, workers, function, items):
 
 
 def exercise(server, concurrency, requests, context):
-    system = "Reasoning strength: low\nFollow the instructions exactly. Be concise."
+    system = ("" if server.options else "Reasoning strength: low\n") + "Follow the instructions exactly. Be concise."
     basic = [{"role": "user", "content": "Hi"}]
     for patch, status, code in [
         ({"max_tokens": 0}, 400, "invalid_value"),
@@ -217,7 +218,7 @@ def exercise(server, concurrency, requests, context):
         ({"max_tokens": context}, 400, "context_length_exceeded"),
     ]:
         with server.request("POST", "/v1/chat/completions",
-                            {"model": server.model, "messages": basic, "max_tokens": 1, **patch},
+                            {"model": server.model, "messages": basic, "max_tokens": 1, **server.options, **patch},
                             expected_status=status) as response:
             require(json.load(response).get("error", {}).get("code") == code,
                     f"Expected structured {code} error")
@@ -242,7 +243,7 @@ def exercise(server, concurrency, requests, context):
     interrupted = [shared[0], {"role": "user", "content": "List the numbers from 1 through 10000."}]
     with server.request("POST", "/v1/chat/completions", {
         "model": server.model, "session_id": session, "messages": interrupted,
-        "stream": True, "max_tokens": 256, "temperature": 0.0,
+        "stream": True, "max_tokens": 256, "temperature": 0.0, **server.options,
     }) as response:
         for raw in response:
             if not raw.startswith(b"data:"):
@@ -356,10 +357,12 @@ def main(argv=None):
     parser.add_argument("--requests", type=int, default=0, help="Optional extra load requests (default: 0)")
     parser.add_argument("--timeout", type=float, default=60, help="HTTP socket timeout in seconds (default: 60)")
     parser.add_argument("--output", type=Path, help="Write metrics and pass/fail result as JSON")
+    parser.add_argument("--reasoning-effort", choices=["low", "medium", "high", "xhigh"],
+                        help="Send this reasoning_effort with every request (default: none)")
     args = parser.parse_args(argv)
     if args.concurrency < 2 or (args.requests != 0 and args.requests < 2 * args.concurrency) or args.timeout <= 0:
         parser.error("need concurrency >=2, requests either 0 or >=2*concurrency, and timeout >0")
-    server = Server(args.base_url, args.model, args.timeout)
+    server = Server(args.base_url, args.model, args.timeout, args.reasoning_effort)
     started = time.monotonic()
     error = None
     try:
