@@ -30,8 +30,11 @@ VARIANTS = {f"muse-glimmer-k-quant-{q}-128K-text-image-dflash2-metal" for q in (
 SYSTEM = "Reasoning strength: low. Follow the instructions in the question."
 QUESTION = "What color fills the image? Answer with exactly one word."
 PREFIX = "This entry belongs to the catalog. " * 32
-# With this prompt and the packaged tokenizer, the 448×448 image occupies [256, 512).
-IMAGE_START = 256
+# With this prompt and the packaged 1.0 tokenizer, 256 tokens precede the image. The worker frames
+# the 448×448 image's 256 tokens as <|image_start|>, tokens, <|image_end|>, so they occupy
+# [257, 513). <|image_start|> is the same for every image: the prefix cache (shared by the CUDA and
+# MLX workers) reuses it, so a changed image may reuse up to 257 tokens but no image token.
+IMAGE_START = 257
 IMAGE_END = IMAGE_START + 256
 # Settings for a Muse Glimmer 1.5 export (--model-version 1.5). Its tokenizer folder carries the
 # 1.5 chat template, which defaults to xhigh reasoning; the smoke asks for low reasoning with the
@@ -44,12 +47,8 @@ GLIMMER_1_5 = {
 
 
 def image_span(tokenizer: str, system: str, question: str, reasoning_effort: str) -> tuple[int, int]:
-    """The 448×448 image's 256 tokens in this prompt, rendered and counted with the tokenizer.
-
-    The worker frames every image as <|image_start|>, its tokens, <|image_end|>. Unlike the 1.0
-    constants, the span starts after <|image_start|>: that token is the same for every image, so
-    a prefix-cache hit may include it (as on CUDA), but no image token after it.
-    """
+    """Start and end of the 448×448 image's 256 tokens: the rendered prompt before the image plus
+    <|image_start|>, counted with the tokenizer, as IMAGE_START and IMAGE_END are for 1.0."""
     from transformers import AutoTokenizer
 
     hf = AutoTokenizer.from_pretrained(resource_path(tokenizer))

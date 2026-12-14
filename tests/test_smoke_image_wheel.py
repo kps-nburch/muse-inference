@@ -22,13 +22,13 @@ spec.loader.exec_module(smoke)
 @pytest.fixture
 def rows():
     return {
-        name: {"prompt": 527, "cached": cached}
+        name: {"prompt": 529, "cached": cached}
         for name, cached in (
             ("seed", 0),
-            ("exact", 526),
-            ("reencoded", 526),
-            ("shared", 512),
-            ("changed", 256),
+            ("exact", 528),
+            ("reencoded", 528),
+            ("shared", 514),
+            ("changed", 257),
         )
     }
 
@@ -48,12 +48,12 @@ def test_cache_controls(rows):
     [
         ("seed", 1),
         ("exact", 0),
-        ("reencoded", 256),
-        ("shared", 256),
-        ("shared", 511),
-        ("changed", 257),
+        ("reencoded", 257),
+        ("shared", 257),
+        ("shared", 512),
+        ("changed", 258),
         ("changed", 270),
-        ("changed", 526),
+        ("changed", 528),
         ("changed", 0),
     ],
 )
@@ -132,7 +132,7 @@ def test_stale_color_cannot_pass():
 
 @pytest.mark.parametrize("failure", [None, "wrong-color", "http-error"])
 def test_trial_logs_every_session_with_a_serial_server(tmp_path, monkeypatch, failure):
-    cache = {"seed": 0, "exact": 526, "reencoded": 526, "shared": 512, "changed": 256}
+    cache = {"seed": 0, "exact": 528, "reencoded": 528, "shared": 514, "changed": 257}
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, body):
@@ -152,7 +152,7 @@ def test_trial_logs_every_session_with_a_serial_server(tmp_path, monkeypatch, fa
             color = "blue" if sid is None or (sid == "changed" and not failure) else "red"
             self.reply(200, {
                 "choices": [{"message": {"content": color}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 527, "prompt_tokens_details": {"cached_tokens": cache.get(sid, 0)}},
+                "usage": {"prompt_tokens": 529, "prompt_tokens_details": {"cached_tokens": cache.get(sid, 0)}},
             })
 
     # All four client calls start together, but HTTPServer handles only one at a time.
@@ -194,11 +194,19 @@ def test_trial_logs_every_session_with_a_serial_server(tmp_path, monkeypatch, fa
             assert row["answer"] == ("blue" if sid == "changed" and not failure else "red")
 
 
-def test_image_span_counts_the_prompt_and_the_image_start():
+def test_cache_bounds_allow_the_shared_image_start(rows):
+    # The worker (CUDA and MLX) may reuse the 256 text tokens and <|image_start|> for changed
+    # pixels, and must reuse at least through the image's last token for a changed question.
+    rows["changed"]["cached"] = 256
+    smoke.check_cache(rows, 8)
+    rows["shared"]["cached"] = 513
+    smoke.check_cache(rows, 8)
+
+
+def test_image_span_matches_the_1_0_constants():
     pytest.importorskip("transformers")
-    # The 1.0 prompt has the 256 text tokens IMAGE_START assumes, then the shared <|image_start|>.
     assert smoke.image_span("tokenizers/glimmer_1_0", smoke.SYSTEM, smoke.QUESTION, "low") == (
-        smoke.IMAGE_START + 1, smoke.IMAGE_END + 1,
+        smoke.IMAGE_START, smoke.IMAGE_END,
     )
     # A 1.5 export served this prompt as 654 tokens: changed pixels reused 382, a changed question 639.
     assert smoke.image_span(
