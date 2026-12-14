@@ -49,7 +49,8 @@ def linux_runtime(provenance: dict, local: str | None, linux: dict) -> frozenset
             raise ValueError("ROCm wheels require rocm_version and gpu_targets provenance")
         if local != f"rocm{version}":
             raise ValueError(f"ROCm {version} wheels must carry the local version rocm{version}")
-        return linux["rocm_runtime_libraries"](version)
+        # A ROCm worker uses the GCC runtime that manylinux_2_34 systems provide.
+        return linux["rocm_runtime_libraries"](version) | linux["CXX_RUNTIME_LIBRARIES"]
     raise ValueError("Linux wheels require CUDA 13.2 provenance, or ROCm provenance and version")
 
 
@@ -67,6 +68,28 @@ def install_environment(environment: Path, root: Path) -> dict[str, str]:
         env.pop(name, None)
     env.update(PATH=str(environment / "bin"), DEVELOPER_DIR=str(root / "no-xcode"))
     return env
+
+
+def check_modules(native: Path, provenance: dict) -> None:
+    """A ROCm wheel's worker loads ggml's CPU and HIP backends from its own directory."""
+    if provenance.get("backend") != "rocm":
+        return
+    rocm = runpy.run_path(str(ROOT / "packaging/rocm.py"))
+    missing = [name for name in rocm["REQUIRED_MODULES"] if not (native / name).is_file()]
+    if missing or provenance.get("ggml_backend_dl") is not True:
+        raise ValueError(f"ROCm wheels need runtime-loaded ggml modules: {', '.join(missing) or 'ggml_backend_dl'}")
+
+
+def check_notices(notices: str, provenance: dict) -> None:
+    """A ROCm wheel's notices cover exactly the third-party code its worker and modules contain."""
+    if provenance.get("backend") != "rocm":
+        return
+    rocm = runpy.run_path(str(ROOT / "packaging/rocm.py"))
+    covered = {header.rsplit("/", 1)[0] for header in re.findall(r"^--- (.+) ---$", notices, re.MULTILINE)}
+    expected = {*rocm["LICENSE_ROOTS"], *rocm["PAYLOAD_LICENSES"], "stb"}
+    if covered != expected:
+        missing, extra = sorted(expected - covered), sorted(covered - expected)
+        raise ValueError(f"ROCm wheel notices differ from its contents: missing {missing}, extra {extra}")
 
 
 def check_wheel(wheel: Path) -> None:
@@ -137,6 +160,8 @@ def check_wheel(wheel: Path) -> None:
             )
             for binary in native.glob("*.so*"):
                 linux_build["check_elf"](binary, bundled=True, system=system)
+            check_modules(native, provenance)
+            check_notices((native / "THIRD_PARTY_NOTICES").read_text(), provenance)
         else:
             architecture = subprocess.check_output(
                 ["lipo", "-archs", str(worker)], text=True
@@ -167,6 +192,50 @@ def check_wheel(wheel: Path) -> None:
         if distribution["Name"] != "muse-inference" or distribution["Version"] != full_version:
             raise ValueError("Wheel metadata and release version disagree")
     print(f"Verified {wheel.name}: native payload and bundled dependencies.")
+
+
+# Run inside the installed wheel's environment, from an empty working directory: every
+# packaged model this installation can serve must give the launcher valid options. The
+# ROCm worker serves only .ptn exports and the other workers only .pte ones; a ROCm wheel
+# whose catalog has no .ptn export yet checks the default model's profile with a .ptn.
+INSTALLED_MODELS_CHECK = """
+import platform
+from pathlib import Path
+from muse_inference._vendor.glimmer.serve_batching import _parse_args
+from muse_inference.catalog import load_catalog
+from muse_inference.config import Settings, load_settings
+from muse_inference.download import _model_source
+from muse_inference.glimmer import server_options
+from muse_inference.resources import installed_backend
+
+target = f'{platform.system().lower()}-{platform.machine().lower()}'
+pte = Path.cwd() / 'model.pte'
+pte.touch()
+pte.with_name('aoti_cuda_blob.ptd').touch()
+ptn = Path.cwd() / 'model.ptn'
+ptn.touch()
+rocm = installed_backend() == 'rocm'
+catalog = load_catalog()
+tokenizers, workers = set(), set()
+
+
+def check(profile, model):
+    settings = load_settings({**profile.model_dump(include=set(Settings.model_fields), exclude_none=True), 'native_device': 'cpu'})
+    _parse_args(server_options(model, settings))
+    tokenizers.add(settings.tokenizer)
+    workers.add(settings.worker)
+
+
+for name, release in catalog.models.items():
+    for variant, locations in release.variants.items():
+        if target in locations:
+            native = any(Path(file).suffix == '.ptn' for file in locations[target].files or ())
+            if native == rocm:
+                check(_model_source(name, variant), ptn if native else pte)
+if rocm and not workers:
+    check(catalog.models[catalog.resolve('glimmer')].serving, ptn)
+assert tokenizers and workers, f'No packaged model for {target}'
+"""
 
 
 def test_install(wheel: Path) -> None:
@@ -203,11 +272,6 @@ import subprocess
 import sys
 from importlib.metadata import version
 from pathlib import Path
-from muse_inference._vendor.glimmer.serve_batching import _parse_args
-from muse_inference.catalog import load_catalog
-from muse_inference.config import Settings, load_settings
-from muse_inference.download import _model_source
-from muse_inference.glimmer import server_options
 from muse_inference.resources import resource_path
 from muse_inference.runtime import native_dir
 from transformers import AutoTokenizer
@@ -216,20 +280,7 @@ assert all(shutil.which(tool) is None for tool in ('git', 'cmake', 'clang', 'xcr
 assert importlib.util.find_spec('torch') is None
 assert native_dir().resolve().is_relative_to(Path(sys.prefix).resolve())
 assert resource_path('default_config.toml').resolve().is_relative_to(Path(sys.prefix).resolve())
-target = f'{platform.system().lower()}-{platform.machine().lower()}'
-model = Path.cwd() / 'model.pte'
-model.touch()
-model.with_name('aoti_cuda_blob.ptd').touch()
-tokenizers, workers = set(), set()
-for name, release in load_catalog().models.items():
-    for variant, locations in release.variants.items():
-        if target in locations:
-            source = _model_source(name, variant)
-            settings = load_settings(source.model_dump(include=set(Settings.model_fields), exclude_none=True))
-            _parse_args(server_options(model, settings))
-            tokenizers.add(settings.tokenizer)
-            workers.add(settings.worker)
-assert tokenizers and workers, f'No packaged model for {target}'
+""" + INSTALLED_MODELS_CHECK + """
 for directory in tokenizers:
     tokenizer = AutoTokenizer.from_pretrained(resource_path(directory), local_files_only=True)
     assert tokenizer.decode(tokenizer.encode('Hello.', add_special_tokens=False)) == 'Hello.'

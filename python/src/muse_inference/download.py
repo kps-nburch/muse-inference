@@ -19,6 +19,7 @@ from platformdirs import user_data_path
 from pydantic import model_validator
 
 from .catalog import DFLASH_DRAFTS, MODEL_SUFFIXES, ModelExport, ModelSource, is_model, load_catalog
+from .resources import installed_backend
 from .terminal import print_path
 
 # Hub 2 uses httpx2; Hub 1 uses httpx.
@@ -67,6 +68,12 @@ def _model_source(version: str, variant: str | None = None) -> ModelSource:
             f"Supported platforms: {', '.join(sorted(sources))}."
         )
     source = sources[target]
+    if installed_backend() == "rocm" and not any(Path(name).suffix == ".ptn" for name in source.files or ()):
+        # The ROCm worker is built only with the native backend, so a .pte export cannot run on it.
+        raise ValueError(
+            f"This ROCm build serves .ptn exports, and {version!r} variant {variant!r} for {target} is not one. "
+            "Serve a local .ptn with --model, or set MUSE_INFERENCE_CATALOG to a catalog that lists one."
+        )
     profile = {"model_id": version, **model.serving.model_dump(exclude_none=True)}
     return source.model_copy(update={
         key: value for key, value in profile.items() if getattr(source, key) is None

@@ -59,6 +59,16 @@ def test_pte_keeps_its_backend(tmp_path, monkeypatch):
     assert "--native-device" not in options
 
 
+def test_a_pte_is_refused_on_the_rocm_build(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(glimmer, "installed_backend", lambda: "rocm")
+    with pytest.raises(ValueError, match="This ROCm build serves .ptn models only; model.pte is an export for the CUDA"):
+        glimmer.server_options(tmp_path / "model.pte", load_settings({}))
+    monkeypatch.setattr(glimmer, "installed_backend", lambda: "cuda")
+    (tmp_path / "aoti_cuda_blob.ptd").write_bytes(b"ptd")
+    assert flag(glimmer.server_options(tmp_path / "model.pte", load_settings({})), "--backend") == "cuda"
+
+
 @pytest.fixture
 def ptn_with_draft(tmp_path, monkeypatch):
     monkeypatch.setattr(glimmer, "native_dflash_supported", lambda: True)

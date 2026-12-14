@@ -1184,6 +1184,20 @@ def test_a_ptn_export_ignores_pte_companions_beside_it(hub, ptn_catalog):
     assert download.default_model().path == hub.snapshot / filename
 
 
+def test_the_rocm_build_pulls_only_ptn_exports(hub, ptn_catalog, monkeypatch, capsys):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    files(hub, "glimmer-native/glimmer-native.ptn", "glimmer-cuda/glimmer-cuda.pte", "README.md")
+    # The platform's default is the CUDA .pte, which the ROCm worker cannot run.
+    assert main(["pull", "local"]) == 1
+    err = capsys.readouterr().err
+    assert "This ROCm build serves .ptn exports, and 'local' variant 'glimmer-cuda' for linux-x86_64 is not one" in err
+    hub.fetch.assert_not_called()
+    assert main(["pull", "local", "--variant", "glimmer-native"]) == 0
+    assert "Selected artifact: glimmer-native.ptn" in capsys.readouterr().out
+
+
 def test_missing_catalog_override_is_reported(hub, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(tmp_path / "missing.yaml"))
     assert main(["pull", "local"]) == 1

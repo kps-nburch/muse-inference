@@ -148,6 +148,8 @@ def native_dflash_options(model: Path, settings: Settings, device: str) -> list[
 def server_options(model: Path, settings: Settings) -> list[str]:
     tokenizer = resource_path(settings.tokenizer)
     native = model.suffix == ".ptn"
+    if not native and installed_backend() == "rocm":
+        raise ValueError(f"This ROCm build serves .ptn models only; {model.name} is an export for the CUDA or Metal build.")
     backend = "native" if native else "cuda" if platform.system() == "Linux" else "mlx"
     options = [
         "--worker-bin",
