@@ -5,11 +5,14 @@ from __future__ import annotations
 import contextlib
 import functools
 import io
+import json
 import os
 import platform
 import re
+import subprocess
 import sys
 import sysconfig
+from importlib import metadata
 from pathlib import Path
 
 from ._pte import has_vision_encoder
@@ -250,6 +253,132 @@ def use_rocm_runtime() -> None:
     print(f"ROCm runtime: {', '.join(missing)}", file=sys.stderr)
 
 
+KFD_TOPOLOGY = Path("/sys/class/kfd/kfd/topology/nodes")
+
+
+def _visible(gpus: list[tuple[str, str]], value: str | None) -> list[tuple[str, str]]:
+    """The GPUs a *_VISIBLE_DEVICES list keeps, in its order: indices or GPU-<unique id> names.
+
+    The list ends at its first entry that names no GPU, as the ROCm runtime reads it."""
+    if value is None:
+        return gpus
+    kept = []
+    for entry in value.split(","):
+        entry = entry.strip()
+        if entry.isdigit() and int(entry) < len(gpus):
+            kept.append(gpus[int(entry)])
+        elif match := next((gpu for gpu in gpus if gpu[0] == entry.lower()), None):
+            kept.append(match)
+        else:
+            break
+    return kept
+
+
+def gpu_architectures() -> set[str]:
+    """The distinct AMD GPU architectures of the GPUs this process can see, from KFD topology; empty if none.
+
+    ROCR_VISIBLE_DEVICES selects among the GPUs, then HIP_VISIBLE_DEVICES (else CUDA_VISIBLE_DEVICES)
+    among those, as the HIP runtime does."""
+    gpus = []
+    try:
+        nodes = sorted(KFD_TOPOLOGY.glob("*/properties"), key=lambda node: int(node.parent.name) if node.parent.name.isdigit() else -1)
+    except OSError:
+        return set()
+    for node in nodes:
+        try:
+            text = node.read_text()
+        except OSError:
+            continue  # A container refuses the nodes of GPUs not assigned to it (EPERM).
+        fields = dict(line.split(None, 1) for line in text.splitlines() if " " in line)
+        try:
+            version = int(fields.get("gfx_target_version", "0"))
+            unique_id = int(fields.get("unique_id", "0"))
+        except ValueError:
+            continue
+        if version:
+            # 90402 -> gfx942, 90010 -> gfx90a: major, then minor and stepping in hex.
+            gpus.append((f"gpu-{unique_id:016x}", f"gfx{version // 10000}{version // 100 % 100:x}{version % 100:x}"))
+    gpus = _visible(gpus, os.environ.get("ROCR_VISIBLE_DEVICES"))
+    hip = os.environ.get("HIP_VISIBLE_DEVICES", os.environ.get("CUDA_VISIBLE_DEVICES"))
+    return {architecture for _, architecture in _visible(gpus, hip)}
+
+
+def has_rocblas_kernels(directory: Path, architecture: str) -> bool:
+    """Whether rocBLAS has GPU kernels for an architecture, in a per-arch folder or by file name."""
+    if directory.is_dir() and any((directory / architecture).glob("*")):
+        return True
+    named = re.compile(rf"[-_]{re.escape(architecture)}\.")
+    return directory.is_dir() and any(named.search(path.name) for path in directory.iterdir() if path.is_file())
+
+
+def missing_rocm_kernels() -> str:
+    """Why AMD's ROCm runtime wheels lack rocBLAS kernels for this host's GPUs, or ""."""
+    rocblas = next(
+        (library / "rocblas" / "library" for library in rocm_library_dirs()
+         if library.parent.name == "_rocm_sdk_libraries"),
+        None,
+    )
+    if rocblas is None:
+        return ""  # A system ROCm, or no ROCm: nothing to check.
+    missing = sorted(arch for arch in gpu_architectures() if not has_rocblas_kernels(rocblas, arch))
+    if not missing:
+        return ""
+    try:
+        pin = "==" + metadata.version("rocm-sdk-core")
+    except metadata.PackageNotFoundError:
+        pin = ""
+    packages = " and ".join(f"rocm-sdk-device-{arch}{pin}" for arch in missing)
+    return f"the ROCm runtime has no rocBLAS kernels for {', '.join(missing)}; install {packages} from AMD's package index"
+
+
+# Device types the worker serves on as a GPU; it reports integrated GPUs as igpu.
+GPU_DEVICE_TYPES = {"gpu", "igpu"}
+
+
+def native_report(worker: Path) -> dict | None:
+    """The worker's device report, or None for a worker that cannot list its devices."""
+    try:
+        result = subprocess.run(
+            [str(worker), "--backend=native", "--native_list_devices"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0 and "this build has no native backend" in result.stderr:
+        raise ValueError("This installation cannot serve .ptn models: its worker lacks ExecuTorch's native backend.")
+    lines = [line for line in result.stdout.splitlines() if line.startswith("{")]
+    with contextlib.suppress(ValueError):
+        report = json.loads(lines[-1]) if lines else None
+        if isinstance(report, dict) and report.get("schema") == 1:
+            return report
+    return None
+
+
+def resolve_native_device(settings: Settings) -> Settings:
+    """Choose the GPU or the CPU from the devices the worker can load."""
+    if settings.native_device == "cpu":
+        return settings
+    report = native_report(native_dir() / settings.worker)
+    if report is None:
+        return settings
+    types = {device.get("type") for device in report.get("devices", [])}
+    issues = "; ".join(f"{issue.get('module')}: {issue.get('reason')}" for issue in report.get("issues", []))
+    if types & GPU_DEVICE_TYPES:
+        # The GPU loads without rocBLAS's kernels for its architecture, but its first GEMM aborts.
+        missing_kernels = missing_rocm_kernels()
+        if not missing_kernels:
+            return settings.model_copy(update={"native_device": "gpu"})
+        if settings.native_device == "gpu" or "cpu" not in types:
+            raise ValueError(f"The native worker cannot use the GPU: {missing_kernels}")
+        print(f"muse-inference: no GPU for the native worker ({missing_kernels}); serving on the CPU.", file=sys.stderr)
+        return settings.model_copy(update={"native_device": "cpu"})
+    if settings.native_device == "gpu" or "cpu" not in types:
+        missing = "GPU" if "cpu" in types else "usable device"
+        raise ValueError(f"The native worker found no {missing}: {issues or 'no reason reported'}")
+    print(f"muse-inference: no GPU for the native worker ({issues or 'none found'}); serving on the CPU.", file=sys.stderr)
+    return settings.model_copy(update={"native_device": "cpu"})
+
+
 def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_sessions: bool):
     from ._vendor.glimmer import serve_batching as serving
 
@@ -257,6 +386,7 @@ def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_s
         raise ValueError("This installation cannot serve .ptn models: its worker lacks ExecuTorch's native backend.")
     if model.suffix == ".ptn" and platform.system() == "Linux":
         use_rocm_runtime()
+        settings = resolve_native_device(settings)
     worker_env = worker_environment(settings)
     options = [*server_options(model, settings), "--api-dialect", api_dialect]
     if evict_idle_sessions:
