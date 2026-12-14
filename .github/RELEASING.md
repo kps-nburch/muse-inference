@@ -80,8 +80,12 @@ job consumes only that candidate; it never rebuilds a wheel.
 
 ## Runner setup
 
-Use a dedicated build account or machine when possible: jobs execute with the
-runner account's filesystem permissions. Temporary workspaces are not a sandbox.
+Run every self-hosted runner as a dedicated build identity, never as a person:
+jobs execute unsandboxed with the runner account's filesystem permissions, its
+home directory, Git configuration and credentials, and anyone who can push a
+workflow to this repository can run code there. The runner account must have no
+access to a person's home directory or credentials. Temporary workspaces are not
+a sandbox.
 
 All machines need Python 3.11+, Git and an authenticated [GitHub CLI](https://cli.github.com/).
 Registration requires repository administration access. The native build jobs must also be able to fetch the private fork; this repository's `GITHUB_TOKEN` is not a cross-repo credential. To verify the configured org SSH remote, use `git ls-remote --symref org-26752604@github.com:fairinternal/executorch_guac.git HEAD` as the runner account. Meta-managed laptops use SKS; devservers use SAge. For a dedicated unattended service identity, provision an approved GitHub App with read access rather than a PAT. Builds sync the submodule URL and fetch the committed gitlink, not the tip returned by the diagnostic.
@@ -103,6 +107,7 @@ GitHub's default `self-hosted` label. Hardware labels are optional and separate:
 | --- | --- | --- |
 | Apple silicon / Metal | `darwin-arm64` | `M2` |
 | Linux / CUDA 13.2 | `linux-x86_64-cuda-13_2` | `A100` |
+| Linux / ROCm 10.0 | `linux-x86_64-rocm-10_0` | `MI300X` |
 
 By default the workflows match any runner with the required platform label.
 To narrow a manual run, pass `-f mac-hardware-label=M2` and/or
@@ -129,6 +134,20 @@ remove it when the build step exits, including on failure. Existing local
 build caches and model weights are not used as cleanup targets. If the runner
 is forcibly killed or loses power, an orphaned `muse-inference-build.*`
 directory can remain; remove it only after confirming no build owns it.
+On the ROCm runner, the build installs ROCm 10.0's toolchain from AMD's package
+index (`rocm-sdk init` expands it; `rocm-sdk path --root` names its root) and
+builds a static libzip, so it needs outbound access to AMD's index and
+libzip.org, plus a C/C++ toolchain, CMake and zlib headers. If the system
+assembler predates AVX-VNNI (binutils older than 2.36), set the repository
+variable `MUSE_INFERENCE_HOST_COMPILER` to `rocm-clang`. It is repository-wide:
+every ROCm runner then builds the wheel's host code with ROCm's clang, the same
+compiler for every release wheel. Unset, the build uses the system compiler.
+Set `MUSE_INFERENCE_ROCM_MODEL_PATH` to a `.ptn`. The test job reads the
+runner's GPU architecture from KFD topology, installs its AMD device package
+(rocBLAS and hipBLASLt's GPU kernels) and checks those kernels before testing;
+a runner must have one GPU architecture. `MUSE_INFERENCE_ROCM_GPU` is optional
+and, when set, must match it. The ROCm wheel is required for every release,
+like the others.
 Keep any required outbound proxy, with both `no_proxy` and `NO_PROXY`
 including `localhost,127.0.0.1,::1`. Labels route jobs; they do not install or
 validate the hardware or toolchain.

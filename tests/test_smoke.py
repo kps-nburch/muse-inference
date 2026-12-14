@@ -47,6 +47,116 @@ def test_wheel_smoke_passes_snapshot_filename_to_server(tmp_path, monkeypatch):
         run(tmp_path / "reports", checkpoint)
 
 
+@pytest.mark.parametrize("device", [None, "gpu"])
+def test_wheel_smoke_passes_the_native_device(tmp_path, monkeypatch, device):
+    import muse_inference
+
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    monkeypatch.setattr(muse_inference, "__file__", str(Path(sys.prefix) / "muse_inference/__init__.py"))
+    seen = []
+
+    def inspect_launch(command, **kwargs):
+        seen.append(command)
+        raise RuntimeError("checked server command")
+
+    monkeypatch.setattr(subprocess, "Popen", inspect_launch)
+    run = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"))["run"]
+    with pytest.raises(RuntimeError, match="checked server command"):
+        run(tmp_path / "reports", model, device)
+    command = seen[0]
+    if device is None:
+        assert "--native-device" not in command
+    else:
+        assert command[command.index("--native-device") + 1] == device
+
+
+@pytest.mark.parametrize("tokenizer", [None, "tokenizers/glimmer_1_5"])
+def test_wheel_smoke_passes_a_bundled_tokenizer(tmp_path, monkeypatch, tokenizer):
+    import muse_inference
+
+    model = tmp_path / "model.ptn"
+    model.write_bytes(b"ptn")
+    monkeypatch.setattr(muse_inference, "__file__", str(Path(sys.prefix) / "muse_inference/__init__.py"))
+    seen = []
+
+    def inspect_launch(command, **kwargs):
+        seen.append(command)
+        raise RuntimeError("checked server command")
+
+    monkeypatch.setattr(subprocess, "Popen", inspect_launch)
+    run = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"))["run"]
+    with pytest.raises(RuntimeError, match="checked server command"):
+        run(tmp_path / "reports", model, "gpu", tokenizer)
+    command = seen[0]
+    if tokenizer is None:
+        assert "--tokenizer" not in command
+    else:
+        assert command[command.index("--tokenizer") + 1] == tokenizer
+
+
+@pytest.mark.parametrize("value", ["tokenizers/glimmer_1_5", "tokenizers/glimmer_1_0"])
+def test_wheel_smoke_accepts_bundled_tokenizer_profiles(value):
+    check = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"))["bundled_tokenizer"]
+    assert check(value) == value
+
+
+@pytest.mark.parametrize("value", ["/abs/tokenizers/glimmer_1_5", "tokenizers/../tokenizers/glimmer_1_5",
+                                   "tokenizers/missing", "glimmer_1_5", "tokenizers", ""])
+def test_wheel_smoke_refuses_anything_but_a_bundled_tokenizer(value):
+    import argparse
+
+    check = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"))["bundled_tokenizer"]
+    with pytest.raises(argparse.ArgumentTypeError, match="bundled tokenizer profile"):
+        check(value)
+
+
+@pytest.mark.parametrize(("scale", "flag"), [(1, False), (4, True)])
+def test_wheel_smoke_forwards_the_token_budget_scale(tmp_path, scale, flag):
+    command = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"))["smoke_command"](
+        "http://127.0.0.1:1", tmp_path, scale)
+    assert ("--token-budget-scale" in command) is flag
+    if flag:
+        assert command[command.index("--token-budget-scale") + 1] == "4"
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "x", ""])
+def test_token_budget_scale_must_be_a_positive_integer(value):
+    import argparse
+
+    for check in (runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"))["positive_int"],
+                  smoke.positive_int):
+        with pytest.raises(argparse.ArgumentTypeError, match="positive integer"):
+            check(value)
+    with pytest.raises(SystemExit):
+        smoke.main(["--token-budget-scale", value])
+
+
+@pytest.mark.parametrize(("scale", "budgets"), [(1, [1, 128, 512]), (4, [1, 512, 2048])])
+def test_turn_budgets_above_one_are_scaled(monkeypatch, scale, budgets):
+    import contextlib
+    import io
+    import json as _json
+
+    server = smoke.Server("http://localhost:8000", "fixture", 10, scale)
+    sent = []
+
+    @contextlib.contextmanager
+    def request(method, path, body=None):
+        sent.append(body["max_tokens"])
+        reply = {"choices": [{"message": {"role": "assistant", "content": "OK"},
+                              "finish_reason": "length" if body["max_tokens"] == 1 else "stop"}],
+                 "usage": {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6,
+                           "prompt_tokens_details": {"cached_tokens": 0}}}
+        yield io.BytesIO(_json.dumps(reply).encode())
+
+    monkeypatch.setattr(server, "request", request)
+    server.chat("one", "s", [{"role": "user", "content": "x"}], max_tokens=1, expected_finish="length")
+    server.chat("short", "s", [{"role": "user", "content": "x"}], max_tokens=128)
+    server.chat("long", "s", [{"role": "user", "content": "x"}], max_tokens=512)
+    assert sent == budgets
+
+
 def test_wheel_smoke_requires_explicit_model():
     script = Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"
     proc = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
@@ -184,3 +294,19 @@ def test_parallel_failure_stops_other_workers_promptly():
     with pytest.raises(RuntimeError, match="worker failed"):
         smoke.parallel(server, 2, worker, [0, 1])
     assert stopped == [True]
+
+
+def test_local_ptn_smoke_model_needs_no_cuda_data(tmp_path, monkeypatch):
+    check = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"))["check_model"]
+    monkeypatch.setattr(sys, "platform", "linux")
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"package")
+    # A DFlash draft beside the model is not a second model.
+    (tmp_path / "dflash.ptn").write_bytes(b"draft")
+    assert check(tmp_path) == check(model) == model
+    (tmp_path / "other.pte").write_bytes(b"program")
+    with pytest.raises(ValueError, match="found 2"):
+        check(tmp_path)
+    (tmp_path / "empty.ptn").touch()
+    with pytest.raises(ValueError, match="non-empty"):
+        check(tmp_path / "empty.ptn")

@@ -81,10 +81,12 @@ def stream_response(response):
 
 
 class Server:
-    def __init__(self, base_url, model, timeout):
+    def __init__(self, base_url, model, timeout, budget_scale=1):
         self.base_url = base_url.rstrip("/").removesuffix("/v1")
         self.model = model
         self.timeout = timeout
+        # Multiplies each turn's max_tokens above 1, for models that reason longer before answering.
+        self.budget_scale = budget_scale
         self.run_id = "smoke-" + uuid.uuid4().hex[:12]
         self.sessions = set()
         self.records = []
@@ -116,6 +118,8 @@ class Server:
     def chat(self, label, session, messages, *, tools=None, stream=False,
              max_tokens=256, tool_choice="auto", expected_finish=None):
         require(not self.stopping.is_set(), "Smoke test stopped after a failure or interrupt")
+        if max_tokens > 1:
+            max_tokens *= self.budget_scale
         body = {
             "model": self.model, "session_id": session, "messages": messages,
             "temperature": 0.0, "max_tokens": max_tokens, "stream": stream,
@@ -348,6 +352,16 @@ def exercise(server, concurrency, requests, context):
     print("PASS concurrent multi-turn traffic, streaming, and session isolation", flush=True)
 
 
+def positive_int(value):
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 1 or str(number) != value.strip():
+        raise argparse.ArgumentTypeError(f"expected a positive integer, not {value!r}")
+    return number
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000", help="Existing server URL")
@@ -356,10 +370,12 @@ def main(argv=None):
     parser.add_argument("--requests", type=int, default=0, help="Optional extra load requests (default: 0)")
     parser.add_argument("--timeout", type=float, default=60, help="HTTP socket timeout in seconds (default: 60)")
     parser.add_argument("--output", type=Path, help="Write metrics and pass/fail result as JSON")
+    parser.add_argument("--token-budget-scale", type=positive_int, default=1,
+                        help="Multiply each turn's token budget above 1 by this (default: 1)")
     args = parser.parse_args(argv)
     if args.concurrency < 2 or (args.requests != 0 and args.requests < 2 * args.concurrency) or args.timeout <= 0:
         parser.error("need concurrency >=2, requests either 0 or >=2*concurrency, and timeout >0")
-    server = Server(args.base_url, args.model, args.timeout)
+    server = Server(args.base_url, args.model, args.timeout, args.token_budget_scale)
     started = time.monotonic()
     error = None
     try:
