@@ -246,6 +246,29 @@ def test_only_required_dependencies_are_initialized(acquisition, monkeypatch, tm
     assert (snapshot / "deps/needed/new.cpp").read_text() == "// new source\n"
 
 
+@pytest.mark.parametrize("backend", ["rocm", "cuda"])
+def test_the_rocm_build_initializes_the_native_engine_sources(acquisition, monkeypatch, tmp_path, backend):
+    module, origin, _ = acquisition
+    monkeypatch.setattr(module.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(module, "CUDA_SUBMODULES", [])
+    monkeypatch.setenv("MUSE_INFERENCE_NATIVE_BACKEND", backend)
+    ggml = tmp_path / "ggml"
+    ggml.mkdir()
+    git(ggml, "init", "-q")
+    (ggml / "CMakeLists.txt").write_text("project(ggml)\n")
+    commit(ggml)
+    git(origin, "submodule", "add", str(ggml), "backends/native/third-party/llama.cpp")
+    pin = commit(origin)
+    source = module.ROOT / module.SUBMODULE
+    git(module.ROOT, "submodule", "update", "--init", "--", module.SUBMODULE)
+    git(source, "fetch", "origin")
+    git(source, "checkout", "-q", "--detach", pin)
+    git(module.ROOT, "add", module.SUBMODULE)
+    assert module.source_checkout() == source
+    initialized = (source / "backends/native/third-party/llama.cpp/CMakeLists.txt").is_file()
+    assert initialized is (backend == "rocm")
+
+
 def test_offline_archive_rejects_changed_muse_sources_and_damaged_bytes(acquisition, tmp_path, monkeypatch):
     module, _, _ = acquisition
     root = module.ROOT

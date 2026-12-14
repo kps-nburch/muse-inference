@@ -29,10 +29,16 @@ MLX_SUBMODULES = [
 ]
 
 CUDA_SUBMODULES = [path for path in MLX_SUBMODULES if path != "backends/mlx/third-party/mlx"]
+# The ROCm build compiles ExecuTorch's native ggml engine, whose CMake needs ggml's sources.
+NATIVE_SUBMODULES = ["backends/native/third-party/llama.cpp"]
 
 
 def required_submodules(*, all_backends: bool = False) -> list[str]:
-    return CUDA_SUBMODULES if platform.system() == "Linux" and not all_backends else MLX_SUBMODULES
+    if platform.system() != "Linux" or all_backends:
+        return MLX_SUBMODULES
+    if os.environ.get("MUSE_INFERENCE_NATIVE_BACKEND") == "rocm":
+        return [*CUDA_SUBMODULES, *NATIVE_SUBMODULES]
+    return CUDA_SUBMODULES
 
 
 def git(source: Path, *args: str) -> str:
