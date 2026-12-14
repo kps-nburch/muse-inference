@@ -45,9 +45,9 @@ dflash_n_draft = 7
 [backends.metal]
 dflash = true
 
-# Helion attention kernels: the worker has them built in for the Apple M5 Max
-# and runs them in place of MLX's attention where they apply. false keeps MLX's
-# attention everywhere. Other Macs ignore it.
+# Helion attention kernels: the worker has them built in for the Apple M5 Max and
+# the Apple M4 Max, and runs them in place of MLX's attention where they apply.
+# false keeps MLX's attention everywhere. Other Macs ignore it.
 helion_attention = true
 
 # Device-optimized linears (Helion linear kernels): a model exported with them
@@ -58,7 +58,8 @@ device_optimized_linears = true
 
 # KV storage of the full-attention layers (the windowed layers stay unquantized):
 # "q4_gs32_zpf16" keeps them in 4 bits, about a third of the memory, and on an
-# Apple M5 Max runs the 4-bit Helion attention kernels. Unset keeps them unquantized.
+# Apple M5 Max or M4 Max runs the 4-bit Helion attention kernels. Unset keeps them
+# unquantized.
 # kv_storage = "q4_gs32_zpf16"
 
 [backends.cuda]
