@@ -129,7 +129,7 @@ by the client on each request.""",
     )
     command.add_argument(
         "--helion-attention", action=argparse.BooleanOptionalAction, default=None,
-        help=f"Mac: run the built-in Helion attention kernels on an Apple M5 Max or M4 Max (default: {default_value('helion_attention')})",
+        help=f"Mac: run the built-in Helion attention kernels on Apple M-series chips (default: {default_value('helion_attention')})",
     )
     command.add_argument(
         "--device-optimized-linears", action=argparse.BooleanOptionalAction, default=None,
