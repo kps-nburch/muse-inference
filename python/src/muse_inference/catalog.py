@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
@@ -16,6 +18,16 @@ from .resources import resource_path
 MODEL_SUFFIXES = (".pte", ".ptn")
 # DFlash drafts that sit next to a .ptn model, in order of preference.
 DFLASH_DRAFTS = ("dflash.ptn", "dflash2.ptn")
+# The engine that runs an export: "native" for a .ptn, "pte" for the platform's exported backend.
+ENGINES = ("pte", "native")
+
+
+def engine_of(files: list[str] | None) -> str | None:
+    """A variant's engine from its declared files, or None when it declares none."""
+    models = [name for name in files or () if is_model(name)]
+    if not models:
+        return None
+    return "native" if PurePosixPath(models[0]).suffix == ".ptn" else "pte"
 
 
 def is_model(name: str) -> bool:
@@ -23,6 +35,9 @@ def is_model(name: str) -> bool:
     path = PurePosixPath(name)
     return path.suffix in MODEL_SUFFIXES and path.name not in DFLASH_DRAFTS
 
+
+# A lowercase hex SHA-256 digest, as the catalog pins files and vision manifests name them.
+SHA256_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 class ServingProfile(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -39,6 +54,8 @@ class ModelExport(ServingProfile):
     dflash_n_draft: int | None = Field(default=None, ge=0)
     context: int | None = Field(default=None, gt=1)
     files: list[str] | None = None
+    # Optional SHA-256 per declared file; pull refuses a file whose bytes differ.
+    sha256: dict[str, str] | None = None
 
     @field_validator("files")
     @classmethod
@@ -51,11 +68,34 @@ class ModelExport(ServingProfile):
             raise ValueError("export files must be unique filenames including exactly one .pte or .ptn")
         return value
 
+    @model_validator(mode="after")
+    def declared_digests(self):
+        if self.sha256 is not None and (
+            self.files is None
+            or not set(self.sha256) <= set(self.files)
+            or not all(isinstance(v, str) and SHA256_DIGEST.fullmatch(v) for v in self.sha256.values())
+        ):
+            raise ValueError("sha256 must map declared export files to lowercase SHA-256 digests")
+        return self
+
 
 class ModelSource(ModelExport):
     repo_id: str
     revision: str
     directory: str
+    # Set from the backend group; a variant's declared files must agree with it.
+    engine: Literal["pte", "native"] | None = None
+
+    @model_validator(mode="after")
+    def engine_matches_files(self):
+        declared = engine_of(self.files)
+        if self.engine is not None and declared is not None and declared != self.engine:
+            raise ValueError(f"A {self.engine} variant cannot export a {'.ptn' if declared == 'native' else '.pte'}")
+        return self
+
+    def runs_on(self) -> str:
+        """The engine this export needs; undeclared legacy exports are .pte."""
+        return self.engine or engine_of(self.files) or "pte"
 
     @field_validator("directory")
     @classmethod
@@ -78,7 +118,8 @@ class ModelVersion(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     serving: ServingProfile = Field(default_factory=ServingProfile)
-    default_variant: str | dict[str, str]
+    # One default per platform, or one per engine on that platform in catalog order.
+    default_variant: str | dict[str, str | list[str]]
     variants: dict[str, dict[str, ModelSource]]
 
     @model_validator(mode="before")
@@ -90,22 +131,43 @@ class ModelVersion(BaseModel):
             raise ValueError("Use either backends or top-level variants per model")
         data = data.copy()
         groups = TypeAdapter(dict[str, BackendVariants]).validate_python(data.pop("backends"))
-        defaults: dict[str, str] = {}
+        defaults: dict[str, list[str]] = {}
+        engines: set[tuple[str, str]] = set()
         variants: dict[str, dict[str, ModelSource]] = {}
         for name, group in groups.items():
-            if group.platform in defaults:
-                raise ValueError(f"Multiple backends configured for {group.platform}")
+            # A group serves one engine, so a platform can offer a .pte and a .ptn group side by side.
+            # Variants that declare no files take the engine of those that do.
+            kinds = {engine_of(source.files) for source in group.variants.values()} - {None}
+            if len(kinds) > 1:
+                raise ValueError(f"Backend {name} mixes .pte and .ptn exports; give each engine its own group")
+            engine = kinds.pop() if kinds else "pte"
+            key = (group.platform, engine)
+            if key in engines:
+                raise ValueError(f"Multiple {key[1]} backends configured for {group.platform}")
+            engines.add(key)
             if group.default_variant not in group.variants:
                 raise ValueError(f"Unknown default variant {group.default_variant!r} for {name}")
-            defaults[group.platform] = group.default_variant
+            defaults.setdefault(group.platform, []).append(group.default_variant)
             for variant, source in group.variants.items():
-                variants.setdefault(variant, {})[group.platform] = source
+                if group.platform in variants.get(variant, {}):
+                    raise ValueError(f"Variant {variant!r} appears in two backends for {group.platform}")
+                variants.setdefault(variant, {})[group.platform] = source.model_copy(update={"engine": engine})
         return {**data, "default_variant": defaults, "variants": variants}
 
-    def default_for(self, target: str) -> str | None:
+    def defaults_for(self, target: str) -> list[str]:
+        """The platform's default variants, one per engine, in catalog order."""
         if isinstance(self.default_variant, str):
-            return self.default_variant
-        return self.default_variant.get(target)
+            return [self.default_variant]
+        defaults = self.default_variant.get(target)
+        return [defaults] if isinstance(defaults, str) else list(defaults or [])
+
+    def default_for(self, target: str, engines: tuple[str, ...] | set[str] = ENGINES) -> str | None:
+        """The first default variant for the platform whose engine is one of these."""
+        for variant in self.defaults_for(target):
+            source = self.variants.get(variant, {}).get(target)
+            if source is None or source.runs_on() in engines:
+                return variant
+        return None
 
 
 @dataclass
