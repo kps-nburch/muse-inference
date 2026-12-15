@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
+import io
 import os
 import platform
+import re
+import sys
 from pathlib import Path
 
 from ._pte import has_vision_encoder
+from .catalog import DFLASH_DRAFTS
 from .config import Settings
-from .resources import native_dir, resource_path
+from .resources import installed_backend, native_dir, resource_path
 
 
 def supports_images(model: Path) -> bool:
@@ -23,8 +29,128 @@ def supports_images(model: Path) -> bool:
         return False
 
 
+NVIDIA_DRIVER = Path("/proc/driver/nvidia/version")
+AMD_DRIVER = Path("/dev/kfd")
+
+
+def _hidden(*names: str) -> str | None:
+    """The first variable that hides every GPU: an empty list or -1."""
+    return next((name for name in names if os.environ.get(name, "unset").strip() in ("", "-1")), None)
+
+
+def _amd_hidden() -> str | None:
+    """ROCr filters AMD GPUs first; HIP then follows HIP_VISIBLE_DEVICES, or CUDA_VISIBLE_DEVICES when that is unset."""
+    hip = "HIP_VISIBLE_DEVICES" if "HIP_VISIBLE_DEVICES" in os.environ else "CUDA_VISIBLE_DEVICES"
+    return _hidden("ROCR_VISIBLE_DEVICES", hip)
+
+
+def gpu_available() -> bool:
+    # NVIDIA or ROCm drivers; the worker exits if it then finds no ggml GPU device.
+    nvidia = NVIDIA_DRIVER.is_file() and not _hidden("CUDA_VISIBLE_DEVICES")
+    amd = AMD_DRIVER.exists() and not _amd_hidden()
+    return nvidia or amd
+
+
+def native_device(settings: Settings) -> str:
+    if settings.native_device != "auto":
+        return settings.native_device
+    if gpu_available():
+        return "gpu"
+    if NVIDIA_DRIVER.is_file() or AMD_DRIVER.exists():
+        print("The visible-device settings hide every GPU; serving on the CPU.", file=sys.stderr)
+    return "cpu"
+
+
+def native_options(settings: Settings, device: str) -> list[str]:
+    # The launcher picks the KV cache type per device: F16 on a GPU, F32 on the CPU.
+    return ["--native-device", device]
+
+
+@contextlib.contextmanager
+def _uncolored():
+    """Python 3.14's argparse colors help and errors when the environment forces color, even into a buffer."""
+    saved = {name: os.environ.get(name) for name in ("NO_COLOR", "PYTHON_COLORS")}
+    os.environ.update(NO_COLOR="1", PYTHON_COLORS="0")
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def dflash_draft(model: Path, settings: Settings) -> Path | None:
+    if settings.dflash_draft:
+        draft = Path(settings.dflash_draft).expanduser()
+        if draft.suffix != ".ptn":
+            raise ValueError(f"A DFlash draft is a .ptn package: {draft}")
+        if not draft.is_file():
+            raise ValueError(f"DFlash draft not found: {draft}")
+        return draft
+    for name in DFLASH_DRAFTS:
+        draft = model.with_name(name)
+        if draft.is_file():
+            return draft
+    return None
+
+
+@functools.cache
+def launcher_help() -> str:
+    """The packaged launcher's help text."""
+    text = io.StringIO()
+    try:
+        from ._vendor.glimmer import serve_batching
+
+        with _uncolored(), contextlib.redirect_stdout(text), contextlib.suppress(SystemExit):
+            serve_batching._parse_args(["--help"])
+    except Exception:  # An unusable launcher serves no .ptn.
+        return ""
+    return text.getvalue()
+
+
+# Backends whose wheel builds the worker with ExecuTorch's native backend. Every launcher
+# lists native, so only the wheel's provenance says what its worker can load.
+NATIVE_BACKENDS = ("rocm",)
+
+
+def native_serving_supported() -> bool:
+    if installed_backend() not in NATIVE_BACKENDS:
+        return False
+    choices = re.search(r"--backend \{([^}]*)\}", launcher_help())
+    return choices is not None and "native" in choices[1].split(",")
+
+
+def native_dflash_supported() -> bool:
+    """Whether the packaged worker serves .ptn models and its launcher takes a .ptn draft."""
+    return native_serving_supported() and "--dflash-draft" in launcher_help()
+
+
+def native_dflash_options(model: Path, settings: Settings, device: str) -> list[str]:
+    if not settings.dflash:
+        return []
+    draft = dflash_draft(model, settings)
+    reason = None
+    if draft is None:
+        reason = f"DFlash needs {' or '.join(DFLASH_DRAFTS)} next to {model.name}, or --dflash-draft"
+    elif device == "cpu" and not settings.native_dflash_on_cpu:
+        reason = "DFlash is off on the CPU, where it can be slower; --native-dflash-on-cpu enables it"
+    elif not native_dflash_supported():
+        reason = "This installation cannot run DFlash with .ptn models"
+    if reason is not None:
+        print(f"{reason}; serving without it.", file=sys.stderr)
+        return []
+    options = ["--dflash", "--dflash-n-draft", str(settings.dflash_n_draft), "--dflash-draft", str(draft)]
+    if device == "cpu":
+        options.append("--dflash-on-cpu")
+    return options
+
+
 def server_options(model: Path, settings: Settings) -> list[str]:
     tokenizer = resource_path(settings.tokenizer)
+    native = model.suffix == ".ptn"
+    backend = "native" if native else "cuda" if platform.system() == "Linux" else "mlx"
     options = [
         "--worker-bin",
         str(native_dir() / settings.worker),
@@ -35,7 +161,7 @@ def server_options(model: Path, settings: Settings) -> list[str]:
         "--hf-tokenizer",
         str(tokenizer),
         "--backend",
-        "cuda" if platform.system() == "Linux" else "mlx",
+        backend,
         "--model-id",
         settings.model_id,
         "--max-context",
@@ -57,6 +183,13 @@ def server_options(model: Path, settings: Settings) -> list[str]:
     ]
     if settings.prefix_cache_entries > 0 and settings.prefix_checkpoint_prompt_end == "every":
         options.extend(["--prefix-checkpoint-prompt-end", "every"])
+    if native:
+        # The .ptn holds every weight; a DFlash draft is its own package; images are not supported yet.
+        device = native_device(settings)
+        return options + native_options(settings, device) + native_dflash_options(model, settings, device)
+    if settings.dflash_draft:
+        # Refused whether DFlash is on or off, so the same flags behave alike on every platform.
+        raise ValueError("--dflash-draft is for .ptn models; a .pte carries its own DFlash program.")
     if platform.system() == "Linux":
         data = model.with_name("aoti_cuda_blob.ptd")
         if not data.is_file():
@@ -96,6 +229,8 @@ def worker_environment(settings: Settings) -> dict[str, str] | None:
 def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_sessions: bool):
     from ._vendor.glimmer import serve_batching as serving
 
+    if model.suffix == ".ptn" and not native_serving_supported():
+        raise ValueError("This installation cannot serve .ptn models: its worker lacks ExecuTorch's native backend.")
     worker_env = worker_environment(settings)
     options = [*server_options(model, settings), "--api-dialect", api_dialect]
     if evict_idle_sessions:

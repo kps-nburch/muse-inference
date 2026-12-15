@@ -32,6 +32,9 @@ class Settings(BaseModel):
     kv_storage: Literal["fp32", "q4_gs32_zpf16", "q4_1"] | None = None
     helion_attention: bool = False
     device_optimized_linears: bool = False
+    native_device: Literal["auto", "gpu", "cpu"]
+    native_dflash_on_cpu: bool
+    dflash_draft: str | None = None
 
 
 def _read_config(path: Path) -> dict:

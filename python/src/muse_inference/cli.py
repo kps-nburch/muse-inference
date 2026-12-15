@@ -10,7 +10,10 @@ from .resources import resource_path
 
 CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
 #: Settings a running server does not advertise: script mode reuses one only when none is set.
-UNADVERTISED_SETTINGS = frozenset({"tokenizer", "kv_storage", "helion_attention", "device_optimized_linears"})
+UNADVERTISED_SETTINGS = frozenset({
+    "tokenizer", "kv_storage", "helion_attention", "device_optimized_linears", "native_device",
+    "native_dflash_on_cpu", "dflash_draft",
+})
 
 
 def tokenizer_folder(value: str) -> str:
@@ -76,6 +79,8 @@ Run muse-inference pull --help or muse-inference serve --help for options.""",
 
     dflash = defaults.get("dflash")
     dflash_mode = "on" if dflash is True else "off" if dflash is False else "unavailable"
+    cpu_dflash = defaults.get("native_dflash_on_cpu")
+    cpu_dflash_mode = "on" if cpu_dflash is True else "off" if cpu_dflash is False else "unavailable"
     command = commands.add_parser(
         "serve", help="Start the local server",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -95,7 +100,8 @@ both override the selected model's defaults. Temperature and max_tokens are set
 by the client on each request.""",
     )
     command.add_argument("--config", type=Path, help="TOML overrides; read only when explicitly supplied")
-    command.add_argument("--model", help="Local .pte file or directory containing one .pte; otherwise use the selected model")
+    command.add_argument("--model", help="Local .pte or .ptn file, or a directory holding one (with one of each, this build's format); "
+        "otherwise use the selected model")
     command.add_argument(
         "--tokenizer", type=tokenizer_folder, metavar="DIR",
         help="Tokenizer folder: an absolute path or a bundled path such as tokenizers/glimmer_1_5",
@@ -134,6 +140,21 @@ by the client on each request.""",
     command.add_argument(
         "--device-optimized-linears", action=argparse.BooleanOptionalAction, default=None,
         help=f"Mac: run the Helion linear kernels a model was exported with (default: {default_value('device_optimized_linears')})",
+    )
+    command.add_argument(
+        "--native-device",
+        choices=["auto", "gpu", "cpu"],
+        help=f"Device for .ptn models (default: {default_value('native_device')})",
+    )
+    command.add_argument(
+        "--native-dflash-on-cpu", action=argparse.BooleanOptionalAction, default=None,
+        help=f"DFlash for .ptn models on the CPU, where it can be slower (default: {cpu_dflash_mode})",
+    )
+    command.add_argument(
+        "--dflash-draft",
+        metavar="PATH",
+        help="DFlash or DFlash2 draft .ptn for a .ptn model; turns DFlash on unless --no-dflash "
+        "(default: dflash.ptn or dflash2.ptn next to the model)",
     )
     return root
 
@@ -193,6 +214,8 @@ def main(argv: list[str] | None = None) -> int:
             key: value for key, value in vars(args).items()
             if key in Settings.model_fields and value is not None
         })
+        if values.get("dflash_draft") and "dflash" not in values:
+            values["dflash"] = True
         settings = load_settings(values)
         if script is not None:
             from .launch import launch_script, reusable_server
@@ -206,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 return launch_script(None, settings, script, script_args)
         check_platform()
+        pulled = None
         if settings.model:
             model = Path(settings.model)
         else:
@@ -218,9 +242,22 @@ def main(argv: list[str] | None = None) -> int:
                     values,
                     model_defaults=pulled.model_dump(exclude={"path", "files"}, exclude_none=True),
                 )
+                from .catalog import DFLASH_DRAFTS
+
+                drafts = [name for name in pulled.files or () if name in DFLASH_DRAFTS]
+                if len(drafts) == 1 and "dflash_draft" not in values:
+                    # Serve the draft the selection fetched, not another one beside it.
+                    settings = settings.model_copy(update={"dflash_draft": str(pulled.path.with_name(drafts[0]))})
         if model is None:
             raise ValueError("Run muse-inference pull glimmer_1_0 or pass --model /path/to/model.pte.")
         model = resolve_model(model)
+        if model.suffix == ".ptn" and settings.dflash and "dflash" not in values and not pulled:
+            # The platform's DFlash default describes a .pte, which carries its own draft;
+            # by default a .ptn uses DFlash only with a draft next to it.
+            from .glimmer import dflash_draft
+
+            if dflash_draft(model, settings) is None:
+                settings = settings.model_copy(update={"dflash": False})
         print(f"Model: {model.absolute()}", file=sys.stderr, flush=True)
         print(
             f"Config: {settings.model_dump_json(exclude={'model'}, indent=2)}",
