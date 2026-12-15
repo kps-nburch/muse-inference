@@ -6,20 +6,15 @@ You need macOS on Apple silicon, or Linux with an NVIDIA GPU or an AMD GPU suppo
 
 ## Quickstart
 
-**1. Download the wheel for your machine** from [GitHub Releases](https://github.com/meta-models/muse-inference/releases). Put **only that wheel** in a new folder and open a terminal in it.
+For **AMD GPUs**, use the [ROCm install guide](docs/rocm.md#install) instead. The ROCm wheel is distributed separately and serves a local `.ptn` model.
 
-- **Apple silicon:** Choose the wheel ending in `macosx_26_0_arm64.whl` (macOS 26.2 or newer).
-- **NVIDIA:** Choose `manylinux_2_34_x86_64.whl` **without** `+rocm` (x86-64 Linux, glibc 2.34+, CUDA 13.2-compatible driver). For the `0.1.0rc3` release, use the [RC2 CUDA wheel](https://github.com/meta-models/muse-inference/releases/tag/v0.1.0rc2); RC3 did not ship one.
-- **AMD:** Follow the [ROCm install guide](docs/rocm.md#install) instead. It covers the `+rocm10.0` wheel, GPU runtime and local `.ptn` model.
-
-**2. Install with one of the following.** If you already have a Python 3.11+ environment for Muse, activate it and run just the install line for your tool.
+**1. Activate a Python 3.11+ environment.** If you don’t already have one for Muse, create one with **one** of these tools:
 
 **[uv](https://docs.astral.sh/uv/getting-started/installation/):**
 
 ```sh
 uv venv --python 3.12 .venv
 source .venv/bin/activate
-uv pip install --python "$VIRTUAL_ENV/bin/python" ./muse_inference-*.whl
 ```
 
 **Conda:**
@@ -27,27 +22,18 @@ uv pip install --python "$VIRTUAL_ENV/bin/python" ./muse_inference-*.whl
 ```sh
 conda create -y -n muse-inference python=3.12 pip
 conda activate muse-inference
-python -m pip install ./muse_inference-*.whl
 ```
 
-**3. Start serving.** Stay in the same activated environment. You can check the install with `muse-inference --version` before downloading a model:
+**2. Install Muse.** During testing, [install the GitHub release wheel for your Mac or NVIDIA GPU](docs/github-wheels.md#install) in the environment you just activated.
+
+**3. Start serving.** In the same environment:
 
 ```sh
 muse-inference pull glimmer
 muse-inference serve
 ```
 
-The server listens at `http://127.0.0.1:8000`. Press **Ctrl+C** to stop it. If the installer can’t find the wheel, run `pwd` and `ls *.whl`: you should be in the download folder with exactly one `.whl` file.
-
-> **Temporary — remove before the Glimmer 1.5 release:** The example below is for testing local release candidates.
-
-For a local release-candidate `.pte`, you can choose the tokenizer folder directly:
-
-```sh
-muse-inference serve --model /path/to/rc.pte --tokenizer tokenizers/glimmer_1_5
-```
-
-Use an absolute folder path for a tokenizer outside the package. Relative tokenizer paths refer to bundled resources. The server renders with that folder’s chat template; the bundled `glimmer_1_0` keeps its original serving template for compatibility. With the 1.5 template, `reasoning_effort` accepts `low`, `medium`, `high`, and `xhigh` (default).
+The server listens at `http://127.0.0.1:8000`. Press **Ctrl+C** to stop it.
 
 <a id="amd-gpus-rocm"></a>
 

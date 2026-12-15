@@ -249,7 +249,7 @@ def install_notes(manifest: dict, repo: str, tag: str) -> str:
         name = entry["platform"]
         info = entries[name]
         url = f"{base}/releases/download/{tag}/{entry['filename']}"
-        guide = "docs/rocm.md#install" if (info.get("local_version") or "").startswith("rocm") else "README.md#quickstart"
+        guide = "docs/rocm.md#install" if (info.get("local_version") or "").startswith("rocm") else "docs/github-wheels.md#install"
         rows.append(f"| `{name}` — {info['description']} | {info['requirements']} | "
                     f"[Prebuilt wheel]({url}) | [Install guide]({base}/blob/{tag}/{guide}) |")
         if info.get("quickstart"):

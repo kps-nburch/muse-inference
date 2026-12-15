@@ -463,7 +463,7 @@ def test_verify_draft_assets_before_publication(release, monkeypatch, existing_d
         if "--notes-file" in args:
             notes = Path(args[args.index("--notes-file") + 1]).read_text()
             assert "darwin-arm64" in notes and "linux-x86_64-cuda-13_2" in notes
-            assert "https://github.com/owner/repo/blob/v1.2.0.dev1/README.md#quickstart" in notes
+            assert "https://github.com/owner/repo/blob/v1.2.0.dev1/docs/github-wheels.md#install" in notes
             assert "pip install" not in notes and "pypi" not in notes.lower()
             assert "`SHA256SUMS`" in notes
         if args[:3] == ("gh", "release", "download"):
@@ -600,9 +600,9 @@ def test_release_downloads_link_to_their_own_tagged_install_guides(release, monk
         row, = (line for line in notes.splitlines() if line.startswith(f"| `{wheel['platform']}`"))
         assert f"({base}/releases/download/{tag}/{wheel['filename']})" in row
         if wheel["platform"] == ROCM:
-            assert f"({base}/blob/{tag}/docs/rocm.md#install)" in row and "README.md#quickstart" not in row
+            assert f"({base}/blob/{tag}/docs/rocm.md#install)" in row and "docs/github-wheels.md#install" not in row
         else:
-            assert f"({base}/blob/{tag}/README.md#quickstart)" in row and "docs/rocm.md#install" not in row
+            assert f"({base}/blob/{tag}/docs/github-wheels.md#install)" in row and "docs/rocm.md#install" not in row
     assert "pip install" not in notes and "muse-inference pull" not in notes and "```sh" not in notes
 
 
