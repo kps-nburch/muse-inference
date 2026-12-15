@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
+from email.parser import Parser
 from pathlib import Path
 
 import pytest
@@ -289,3 +291,47 @@ def test_offline_archive_rejects_changed_muse_sources_and_damaged_bytes(acquisit
         "commit", "-qm", "next release candidate", "--allow-empty")
     with pytest.raises(RuntimeError, match="prepare-only"):
         build("unused", wheelhouse, output)
+
+
+def linux_setup(project, environment, *arguments):
+    """Run setup.py as on a Linux build host."""
+    script = ("import platform, runpy, sys; platform.system = lambda: 'Linux'; "
+              "sys.argv = ['setup.py', '-q', *sys.argv[1:]]; runpy.run_path('setup.py', run_name='__main__')")
+    result = subprocess.run([sys.executable, "-c", script, *arguments], cwd=project,
+                            env=dict(environment, PYTHONDONTWRITEBYTECODE="1"), capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_the_build_environment_alone_decides_the_rocm_local_version(acquisition, tmp_path):
+    # Setuptools saves egg_info's tag in an sdist's setup.cfg, where it would decide every wheel built from it.
+    module, _, _ = acquisition
+    root = Path(__file__).resolve().parents[1]
+    for name in ["setup.py", "pyproject.toml", "MANIFEST.in", "README.md", "LICENSE", "default_config.toml",
+                 "models.yaml"]:
+        shutil.copy2(root / name, module.ROOT / name)
+    for name in ["packaging", "build_backend", "python", "tokenizers"]:
+        shutil.copytree(root / name, module.ROOT / name,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.egg-info", "_native", "_vendor"))
+    version = tomllib.loads((module.ROOT / "pyproject.toml").read_text())["project"]["version"]
+    plain = {key: value for key, value in os.environ.items() if key != "MUSE_INFERENCE_NATIVE_BACKEND"}
+    rocm = dict(plain, MUSE_INFERENCE_NATIVE_BACKEND="rocm")
+    output = tmp_path / "dist"
+    linux_setup(module.ROOT, rocm, "sdist", "--dist-dir", str(output))
+    archive_path = next(output.glob("*.tar.gz"))
+    assert archive_path.name == f"muse_inference-{version}.tar.gz"
+    with tarfile.open(archive_path) as archive:
+        archive.extractall(tmp_path / "extracted", filter="data")
+    project = next((tmp_path / "extracted").iterdir())
+    for info in (project / "PKG-INFO", next(project.glob("**/*.egg-info/PKG-INFO"))):
+        assert Parser().parsestr(info.read_text())["Version"] == version
+    config = project / "setup.cfg"
+    assert "+rocm" not in config.read_text()
+    # Whatever tag a setup.cfg saved, the environment of the build from the archive decides.
+    for saved in ("", "+rocm10.0"):
+        config.write_text(f"[egg_info]\ntag_build = {saved}\ntag_date = 0\n")
+        for environment, suffix in ((rocm, "+rocm10.0"), (plain, "")):
+            base = tmp_path / f"egg-base-{len(saved)}-{len(suffix)}"
+            base.mkdir()
+            linux_setup(project, environment, "egg_info", "--egg-base", str(base))
+            info = Parser().parsestr(next(base.glob("*.egg-info/PKG-INFO")).read_text())
+            assert info["Version"] == version + suffix

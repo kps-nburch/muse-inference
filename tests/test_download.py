@@ -1193,6 +1193,69 @@ def test_a_ptn_export_ignores_pte_companions_beside_it(hub, ptn_catalog):
     assert download.default_model().path == hub.snapshot / filename
 
 
+def test_the_rocm_build_pulls_only_ptn_exports(hub, ptn_catalog, monkeypatch, capsys):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    files(hub, "glimmer-native/glimmer-native.ptn", "glimmer-cuda/glimmer-cuda.pte", "README.md")
+    # The platform's default is the CUDA .pte, which the ROCm worker cannot run.
+    assert main(["pull", "local"]) == 1
+    err = capsys.readouterr().err
+    assert "This ROCm build serves .ptn exports, and 'local' export 'glimmer-cuda/glimmer-cuda.pte' is not one" in err
+    hub.fetch.assert_not_called()
+    assert main(["pull", "local", "--variant", "glimmer-native"]) == 0
+    assert "Selected artifact: glimmer-native.ptn" in capsys.readouterr().out
+
+
+def test_the_cuda_build_refuses_a_ptn_export_before_saving_it(hub, ptn_catalog, monkeypatch, capsys):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "cuda")
+    files(hub, "glimmer-native/glimmer-native.ptn", "glimmer-cuda/glimmer-cuda.pte")
+    hub.state.parent.mkdir(parents=True, exist_ok=True)
+    hub.state.write_text("/previous/model.pte\n")
+    assert main(["pull", "local", "--variant", "glimmer-native"]) == 1
+    assert "This CUDA build serves .pte exports, and 'local' variant 'glimmer-native'" in capsys.readouterr().err
+    hub.fetch.assert_not_called()
+    assert hub.state.read_text() == "/previous/model.pte\n"
+
+
+def test_the_rocm_build_removes_a_cached_pte_export_by_name(local_models, monkeypatch):
+    # The ROCm build cannot serve it, but can still delete it from the cache.
+    cache = local_models
+    assert main(["pull", "1.1-small", "--variant", "vision"]) == 0
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    assert main(["pull", "--remove", "1.1-small", "--variant", "vision"]) == 0
+    assert not cache.vision.exists() and not cache.positions.exists()
+    assert cache.solo.exists()
+
+
+def test_the_rocm_build_checks_the_exports_model_not_its_neighbours(hub, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    path = tmp_path / "rocm-models.yaml"
+    path.write_text("""
+local:
+  backends:
+    cuda:
+      platform: linux-x86_64
+      default_variant: listed
+      variants:
+        listed: {repo_id: owner/repo, revision: abc123, directory: listed}
+        drafted: {repo_id: owner/repo, revision: abc123, directory: drafted, files: [target.pte, dflash.ptn]}
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    files(hub, "listed/glimmer.ptn", "listed/dflash.ptn", "drafted/target.pte", "drafted/dflash.ptn")
+    # A directory-only entry whose model is a .ptn is servable, though it lists no files.
+    assert main(["pull", "local", "--variant", "listed"]) == 0
+    assert "Selected artifact: glimmer.ptn" in capsys.readouterr().out
+    # A .pte stays a .pte with a DFlash draft beside it.
+    assert main(["pull", "local", "--variant", "drafted"]) == 1
+    assert "'local' variant 'drafted' for linux-x86_64 is not one" in capsys.readouterr().err
+    assert all(call.args[1].startswith("listed/") for call in hub.fetch.call_args_list)
+
+
 def test_missing_catalog_override_is_reported(hub, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(tmp_path / "missing.yaml"))
     assert main(["pull", "local"]) == 1
