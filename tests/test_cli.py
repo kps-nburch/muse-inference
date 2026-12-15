@@ -1,4 +1,5 @@
 import platform
+import re
 import socket
 from unittest.mock import Mock
 
@@ -361,6 +362,7 @@ def test_no_dflash_overrides_enabled_config(tmp_path, monkeypatch):
 @pytest.mark.parametrize("setting", [
     "port = 0", "concurrency = -1", "unknown = 1", "backends = 1",
     "[backends.cdua]\ncontext = 4096", "[backends.cuda]\nunknown = 1",
+    "[backends.native]\nunknown = 1", "[backends.native]\ndevice = \"tpu\"", "[backends.native]\nkv_cache = \"q8\"",
 ])
 def test_invalid_configuration_is_rejected(tmp_path, setting):
     path = tmp_path / "config.toml"
@@ -380,6 +382,103 @@ def test_serve_without_a_model_names_what_this_build_serves(monkeypatch, capsys,
     monkeypatch.setattr(download, "installed_backend", lambda: backend)
     assert main(["serve"]) == 1
     assert hint in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("system", ["Darwin", "Linux"])
+def test_ptn_settings_live_in_the_native_table_on_every_platform(tmp_path, monkeypatch, system):
+    monkeypatch.setattr(platform, "system", lambda: system)
+    defaults = load_settings({})
+    assert (defaults.native_device, defaults.native_kv_storage, defaults.native_dflash) == ("auto", "fp16", True)
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[backends.cuda]\ndflash = false\n"
+        '[backends.native]\ndevice = "cpu"\nkv_cache = "q4_1"\ndflash = false\ndflash_draft = "/models/dflash2.ptn"\n'
+    )
+    settings = load_settings({}, path)
+    assert (settings.native_device, settings.native_kv_storage, settings.native_dflash) == ("cpu", "q4_1", False)
+    assert settings.dflash_draft == "/models/dflash2.ptn"
+    path.write_text('[backends.native]\ndflash_draft = ""\n')
+    assert load_settings({}, path).dflash_draft is None
+
+
+@pytest.mark.parametrize(("setting", "message"), [
+    ('native_device = "cpu"', "Set native_device as device in the [backends.native] table"),
+    ('native_kv_storage = "q4_1"', "Set native_kv_storage as kv_cache in the [backends.native] table"),
+    ('dflash_draft = "/models/dflash.ptn"', "Move dflash_draft into the [backends.native] table"),
+    ('device = "cpu"', "device is a setting of .ptn models: put it in the [backends.native] table"),
+    ('kv_cache = "q4_1"', "kv_cache is a setting of .ptn models: put it in the [backends.native] table"),
+    ("[backends.cuda]\ndevice = \"cpu\"", "device is a setting of .ptn models"),
+    ("[backends.native]\nnative_cpu_threads = 8", "pass --native-cpu-threads to serve"),
+    ("[backends.native]\nnative_dflash_on_cpu = true", "pass --native-dflash-on-cpu to serve"),
+    ("[backends.cuda]\nnative_device = \"cpu\"", "Set native_device as device"),
+    ("native_dflash_on_cpu = true", "pass --native-dflash-on-cpu to serve"),
+    ("native_cpu_threads = 8", "pass --native-cpu-threads to serve"),
+    ("native_dflash_stats = true", "pass --native-dflash-stats to serve"),
+    ("native_dflash_max_verify_rows = 24", "pass --native-dflash-max-verify-rows to serve"),
+])
+def test_ptn_settings_have_one_place_and_test_knobs_none_in_config(tmp_path, setting, message):
+    path = tmp_path / "config.toml"
+    path.write_text(setting)
+    with pytest.raises(ValueError, match=re.escape(message)):
+        load_settings({}, path)
+
+
+@pytest.mark.parametrize(("table", "flags", "dflash", "note"), [
+    # A copied default config keeps DFlash on, so a configured draft is served.
+    ('dflash = true\ndflash_draft = "{draft}"', [], True, False),
+    ('dflash_draft = "{draft}"', [], True, False),
+    ('dflash = false\ndflash_draft = "{draft}"', [], False, True),
+    ('dflash = false', ["--dflash-draft", "{draft}"], True, False),
+    ('dflash = true', ["--no-dflash"], False, False),
+])
+def test_ptn_dflash_follows_the_native_table_not_the_platform_table(tmp_path, monkeypatch, capsys, table, flags,
+                                                                    dflash, note):
+    from muse_inference import runtime
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")  # [backends.cuda] turns DFlash off for a .pte
+    model = tmp_path / "models/glimmer.ptn"
+    model.parent.mkdir()
+    model.write_bytes(b"ptn")
+    draft = tmp_path / "drafts/dflash2.ptn"
+    draft.parent.mkdir()
+    draft.write_bytes(b"draft")
+    config = tmp_path / "config.toml"
+    config.write_text("[backends.native]\n" + table.format(draft=draft) + "\n")
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    args = [arg.format(draft=draft) for arg in flags]
+    assert main(["serve", "--model", str(model), "--config", str(config), *args]) == 0
+    assert serve.call_args.args[1].dflash is dflash
+    assert ("A DFlash draft is set, but DFlash is off" in capsys.readouterr().err) is note
+
+
+@pytest.mark.parametrize(("system", "flags", "pulled"), [("Darwin", [], False), ("Linux", ["--dflash"], False),
+                                                       ("Linux", [], True)])
+def test_the_native_table_draft_never_reaches_a_pte(tmp_path, monkeypatch, system, flags, pulled):
+    from muse_inference import download, runtime
+
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "mac_ver", lambda: ("26.2", (), "arm64"))
+    model = tmp_path / "model.pte"
+    model.write_bytes(b"pte")
+    (tmp_path / "aoti_cuda_blob.ptd").write_bytes(b"ptd")
+    config = tmp_path / "config.toml"
+    config.write_text(f'[backends.native]\ndflash_draft = "{tmp_path / "dflash2.ptn"}"\n')
+    args = ["serve", "--config", str(config), *flags]
+    if pulled:
+        monkeypatch.setattr(download, "default_model", lambda: download.PulledModel(path=model, dflash=True))
+    else:
+        args += ["--model", str(model)]
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(args) == 0
+    settings = serve.call_args.args[1]
+    assert settings.dflash_draft is None and settings.dflash is True
+    # The options a .pte is served with: its own DFlash program, no draft.
+    from muse_inference import glimmer
+
+    monkeypatch.setattr(glimmer, "installed_backend", lambda: None)
+    assert "--dflash-draft" not in glimmer.server_options(model, settings)
 
 
 @pytest.fixture
@@ -496,6 +595,6 @@ def test_every_setting_is_compared_named_or_knowingly_reused_by_script_mode():
     advertised, address = {"model_id"}, {"model", "host", "port"}
     # Script mode reuses a running server whatever these say; a new setting must join one of these sets.
     reused = {"worker", "tool_parser", "reasoning_efforts", "context", "concurrency", "prefix_cache_entries",
-              "prefix_checkpoint_prompt_end", "dflash", "dflash_n_draft"}
+              "prefix_checkpoint_prompt_end", "dflash", "dflash_n_draft", "native_dflash"}
     assert set(Settings.model_fields) == advertised | address | UNADVERTISED_SETTINGS | reused
     assert not UNADVERTISED_SETTINGS & (advertised | address | reused)

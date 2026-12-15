@@ -51,7 +51,7 @@ python -m pip install ./muse_inference-*+rocm10.0-*.whl
 muse-inference serve --model /path/to/model.ptn
 ```
 
-With `--dflash`, a DFlash draft (`dflash.ptn` or `dflash2.ptn`) next to the model is used for speculative decoding.
+A DFlash draft (`dflash.ptn` or `dflash2.ptn`) next to the model turns on speculative decoding.
 
 Other GPUs, a system ROCm installation, upgrades, and how `serve` finds the runtime and picks the device are in [docs/rocm.md](docs/rocm.md).
 
