@@ -27,7 +27,7 @@ source .venv/bin/activate
 
 > **Temporary until release:** Update these wheel installation instructions before publishing the first release.
 
-Download **one wheel** from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) into an empty folder. Choose `macosx_26_0_arm64` for Apple silicon on macOS 26.2+, or `manylinux_2_34_x86_64` without `+rocm` for x86-64 Linux with glibc 2.34+ and an NVIDIA driver supporting CUDA 13.2. For an AMD GPU, follow [AMD GPUs (ROCm)](#amd-gpus-rocm) instead. From that folder, run:
+Download **one wheel** from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) into an empty folder. Choose `macosx_26_0_arm64` for Apple silicon on macOS 26.2+, or `manylinux_2_34_x86_64` without `+rocm` for x86-64 Linux with glibc 2.34+ and an NVIDIA driver supporting CUDA 13.2 (0.1.0rc3 has no CUDA wheel: use 0.1.0rc2 for NVIDIA GPUs). For an AMD GPU, follow [AMD GPUs (ROCm)](#amd-gpus-rocm) instead. From that folder, run:
 
 ```sh
 python -m pip install ./muse_inference-*.whl

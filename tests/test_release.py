@@ -235,10 +235,11 @@ def test_release_jobs_use_stable_hardware_labels():
         job: yaml.load((ROOT / f".github/workflows/wheel-linux-{key}.yml").read_text(), Loader=yaml.BaseLoader)
         for job, key in (("linux", "cuda"), ("rocm", "rocm"))
     }
-    for platform, job, key in (("darwin-arm64", "mac", "mac"),
-                               ("linux-x86_64-cuda-13_2", "linux", "cuda"),
-                               ("linux-x86_64-rocm-10_0", "rocm", "rocm")):
-        entry = platforms[platform]
+    jobs = {"darwin-arm64": ("mac", "mac"), "linux-x86_64-cuda-13_2": ("linux", "cuda"),
+            "linux-x86_64-rocm-10_0": ("rocm", "rocm")}
+    assert platforms and set(platforms) <= set(jobs)
+    for platform, entry in platforms.items():
+        job, key = jobs[platform]
         required = ["self-hosted", platform]
         assert entry["runner"] == required
         source = f"inputs.{key}-hardware-label || vars.MUSE_INFERENCE_{key.upper()}_HARDWARE_LABEL"
