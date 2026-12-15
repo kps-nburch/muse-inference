@@ -12,7 +12,8 @@ CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
 #: Settings a running server does not advertise: script mode reuses one only when none is set.
 UNADVERTISED_SETTINGS = frozenset({
     "tokenizer", "kv_storage", "helion_attention", "device_optimized_linears", "native_device",
-    "native_dflash_on_cpu", "dflash_draft",
+    "native_dflash_on_cpu", "dflash_draft", "native_dflash_stats", "native_dflash_max_verify_rows",
+    "native_cpu_threads", "native_kv_storage",
 })
 
 
@@ -75,11 +76,13 @@ Run muse-inference pull --help or muse-inference serve --help for options.""",
         defaults = {}
 
     def default_value(name: str) -> str:
-        return str(defaults.get(name, "unavailable")).replace("%", "%%")
+        field = Settings.model_fields.get(name)
+        fallback = field.default if field is not None and not field.is_required() else "unavailable"
+        return str(defaults.get(name, fallback)).replace("%", "%%")
 
     dflash = defaults.get("dflash")
     dflash_mode = "on" if dflash is True else "off" if dflash is False else "unavailable"
-    cpu_dflash = defaults.get("native_dflash_on_cpu")
+    cpu_dflash = Settings.model_fields["native_dflash_on_cpu"].default
     cpu_dflash_mode = "on" if cpu_dflash is True else "off" if cpu_dflash is False else "unavailable"
     command = commands.add_parser(
         "serve", help="Start the local server",
@@ -125,7 +128,8 @@ by the client on each request.""",
     )
     command.add_argument(
         "--dflash", action=argparse.BooleanOptionalAction, default=None,
-        help=f"Speculative decoding; requires a matching model (default: selected model's mode, otherwise {dflash_mode})",
+        help=f"Speculative decoding; requires a matching model (default: selected model's mode, otherwise {dflash_mode} "
+        "for a .pte; a .ptn uses it when a draft is set or found next to the model)",
     )
     command.add_argument("--dflash-n-draft", type=int, help=f"Draft tokens per step; 0 uses the model's maximum (default: {default_value('dflash_n_draft')})")
     command.add_argument(
@@ -147,8 +151,26 @@ by the client on each request.""",
         help=f"Device for .ptn models (default: {default_value('native_device')})",
     )
     command.add_argument(
+        "--native-cpu-threads", type=int, metavar="N",
+        help=f"CPU threads for .ptn models; 0 keeps the engine's default (default: {default_value('native_cpu_threads')})",
+    )
+    command.add_argument(
+        "--native-kv-storage",
+        choices=["fp16", "q4_1"],
+        help="KV cache of .ptn models: fp16 is unquantized (F16 on a GPU); q4_1 packs the full-attention "
+        f"layers in Q4_1 and needs a launcher that supports it (default: {default_value('native_kv_storage')})",
+    )
+    command.add_argument(
         "--native-dflash-on-cpu", action=argparse.BooleanOptionalAction, default=None,
         help=f"DFlash for .ptn models on the CPU, where it can be slower (default: {cpu_dflash_mode})",
+    )
+    command.add_argument(
+        "--native-dflash-max-verify-rows", type=int, metavar="ROWS",
+        help="Rows each DFlash step verifies across sessions; 0: no limit (.ptn models; default: the worker's)",
+    )
+    command.add_argument(
+        "--native-dflash-stats", action=argparse.BooleanOptionalAction, default=None,
+        help="Log each DFlash generation's draft acceptance to the server log (.ptn models; diagnostic)",
     )
     command.add_argument(
         "--dflash-draft",
@@ -157,6 +179,26 @@ by the client on each request.""",
         "(default: dflash.ptn or dflash2.ptn next to the model)",
     )
     return root
+
+
+def ptn_dflash(model: Path, settings: Settings, values: dict, args: argparse.Namespace, pulled) -> bool:
+    """DFlash for a .ptn model: --dflash or --no-dflash, else a --dflash-draft, else [backends.native] dflash from
+    --config, else the pulled selection's, else the default, which uses DFlash only with a draft to use."""
+    from .glimmer import dflash_draft
+
+    if args.dflash is not None:
+        dflash = args.dflash
+    elif args.dflash_draft:
+        dflash = True
+    elif "native_dflash" in values:
+        dflash = values["native_dflash"]
+    elif pulled is not None:
+        dflash = pulled.dflash
+    else:
+        dflash = settings.native_dflash and dflash_draft(model, settings) is not None
+    if not dflash and (args.dflash_draft or values.get("dflash_draft")):
+        print("A DFlash draft is set, but DFlash is off; serving without it.", file=sys.stderr)
+    return dflash
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -214,8 +256,6 @@ def main(argv: list[str] | None = None) -> int:
             key: value for key, value in vars(args).items()
             if key in Settings.model_fields and value is not None
         })
-        if values.get("dflash_draft") and "dflash" not in values:
-            values["dflash"] = True
         settings = load_settings(values)
         if script is not None:
             from .launch import launch_script, reusable_server
@@ -253,13 +293,11 @@ def main(argv: list[str] | None = None) -> int:
 
             raise ValueError(missing_model_hint())
         model = resolve_model(model)
-        if model.suffix == ".ptn" and settings.dflash and "dflash" not in values and not pulled:
-            # The platform's DFlash default describes a .pte, which carries its own draft;
-            # by default a .ptn uses DFlash only with a draft next to it.
-            from .glimmer import dflash_draft
-
-            if dflash_draft(model, settings) is None:
-                settings = settings.model_copy(update={"dflash": False})
+        if model.suffix == ".ptn":
+            settings = settings.model_copy(update={"dflash": ptn_dflash(model, settings, values, args, pulled)})
+        elif settings.dflash_draft and not args.dflash_draft:
+            # The [backends.native] table is for .ptn models; a .pte carries its own DFlash program.
+            settings = settings.model_copy(update={"dflash_draft": None})
         print(f"Model: {model.absolute()}", file=sys.stderr, flush=True)
         print(
             f"Config: {settings.model_dump_json(exclude={'model'}, indent=2)}",

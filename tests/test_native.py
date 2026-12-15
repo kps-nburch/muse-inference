@@ -14,6 +14,20 @@ def flag(options, name):
     return options[options.index(name) + 1]
 
 
+def parsed_by_the_launcher(options):
+    """The packaged launcher's own parse of what serve passes it."""
+    import sys
+    from importlib.util import find_spec
+
+    if find_spec("muse_inference._vendor") is None:
+        pytest.skip("Unstaged source checkout: needs the staged serving launcher")
+    from muse_inference._vendor.glimmer import serve_batching
+
+    options = list(options)
+    options[options.index("--worker-bin") + 1] = sys.executable
+    return serve_batching._parse_args(options)
+
+
 def test_resolves_a_ptn_file_or_a_directory_holding_one(tmp_path, monkeypatch):
     from muse_inference import resources
 
@@ -218,6 +232,201 @@ def test_capability_reads_the_packaged_launcher_help(monkeypatch):
         assert glimmer.native_dflash_supported() is False
     finally:
         glimmer.launcher_help.cache_clear()
+
+
+@pytest.mark.parametrize("stats", [False, True])
+def test_dflash_stats_reach_the_launcher_only_when_asked(ptn_with_draft, monkeypatch, stats):
+    (ptn_with_draft.parent / "dflash.ptn").write_bytes(b"draft")
+    settings = load_settings({"dflash": True, "native_device": "gpu", "native_dflash_stats": stats})
+    options = glimmer.server_options(ptn_with_draft, settings)
+    assert ("--dflash-stats" in options) is stats
+    assert parsed_by_the_launcher(options).dflash_stats is stats
+
+
+def test_dflash_stats_need_dflash_to_be_on(ptn_with_draft):
+    (ptn_with_draft.parent / "dflash.ptn").write_bytes(b"draft")
+    for values in ({"dflash": False}, {"dflash": True, "native_device": "cpu"}):
+        options = glimmer.server_options(ptn_with_draft, load_settings({**values, "native_dflash_stats": True}))
+        # The launcher refuses --dflash-stats without --dflash.
+        assert "--dflash-stats" not in options and "--dflash" not in options
+        parsed_by_the_launcher(options)
+
+
+@pytest.mark.parametrize("rows", [None, 0, 24])
+def test_the_verify_row_cap_reaches_the_launcher_only_when_set(ptn_with_draft, rows):
+    (ptn_with_draft.parent / "dflash.ptn").write_bytes(b"draft")
+    values = {"dflash": True, "native_device": "gpu"}
+    if rows is not None:
+        values["native_dflash_max_verify_rows"] = rows
+    options = glimmer.server_options(ptn_with_draft, load_settings(values))
+    if rows is None:
+        assert "--dflash-max-verify-rows" not in options
+    else:
+        assert flag(options, "--dflash-max-verify-rows") == str(rows)
+    assert parsed_by_the_launcher(options).dflash_max_verify_rows == rows
+
+
+def test_the_verify_row_cap_needs_dflash_and_a_nonnegative_count(ptn_with_draft):
+    (ptn_with_draft.parent / "dflash.ptn").write_bytes(b"draft")
+    options = glimmer.server_options(ptn_with_draft, load_settings({"dflash": False, "native_dflash_max_verify_rows": 24}))
+    assert "--dflash-max-verify-rows" not in options
+    parsed_by_the_launcher(options)
+    with pytest.raises(ValueError):
+        load_settings({"native_dflash_max_verify_rows": -1})
+
+
+def test_serve_takes_the_verify_row_cap(tmp_path, monkeypatch):
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve", "--model", str(model), "--native-dflash-max-verify-rows", "24"]) == 0
+    assert serve.call_args.args[1].native_dflash_max_verify_rows == 24
+    assert main(["serve", "--model", str(model)]) == 0
+    assert serve.call_args.args[1].native_dflash_max_verify_rows is None
+
+
+@pytest.mark.parametrize(("threads", "passed"), [(0, None), (16, "16")])
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_cpu_threads_reach_the_launcher_only_when_set(tmp_path, threads, passed, device):
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    options = glimmer.server_options(model, load_settings({"native_device": device, "native_cpu_threads": threads}))
+    if passed is None:
+        assert "--native-cpu-threads" not in options
+    else:
+        assert flag(options, "--native-cpu-threads") == passed
+    assert parsed_by_the_launcher(options).native_cpu_threads == (int(passed) if passed else None)
+
+
+@pytest.mark.parametrize("tokenizer", ["tokenizers/glimmer_1_0", "tokenizers/glimmer_1_5"])
+@pytest.mark.parametrize("device", ["gpu", "cpu"])
+def test_kv_storage_has_two_modes_for_ptn_models(tmp_path, monkeypatch, device, tokenizer):
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    # fp16 (the default) passes nothing: the launcher keeps unquantized KV, F16 on a GPU.
+    assert load_settings({}).native_kv_storage == "fp16"
+    options = glimmer.server_options(model, load_settings({"native_device": device, "tokenizer": tokenizer}))
+    assert "--kv-storage" not in options and "--kv-quant-impl" not in options
+    q4_1 = load_settings({"native_device": device, "tokenizer": tokenizer, "native_kv_storage": "q4_1"})
+    monkeypatch.setattr(glimmer, "native_kv_q4_1_supported", lambda: False)
+    with pytest.raises(ValueError, match="--native-kv-storage q4_1 needs an ExecuTorch launcher.*refuses --kv-storage"):
+        glimmer.server_options(model, q4_1)
+    monkeypatch.setattr(glimmer, "native_kv_q4_1_supported", lambda: None)
+    with pytest.raises(ValueError, match="--native-kv-storage q4_1 needs an ExecuTorch launcher.*could not be checked"):
+        glimmer.server_options(model, q4_1)
+    monkeypatch.setattr(glimmer, "native_kv_q4_1_supported", lambda: True)
+    options = glimmer.server_options(model, q4_1)
+    assert flag(options, "--kv-storage") == "q4_1"
+    # Never the .pte quantizations or the emulated implementation.
+    assert "--kv-quant-impl" not in options and "q4_gs32_zpf16" not in options
+    with pytest.raises(ValueError):
+        load_settings({"native_kv_storage": "q4_gs32_zpf16"})
+
+
+@pytest.mark.parametrize("draft", [None, "dflash2.ptn"])
+def test_kv_storage_on_a_1_0_serve(tmp_path, monkeypatch, draft):
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    values = {"native_device": "gpu", "tokenizer": "tokenizers/glimmer_1_0"}
+    if draft:
+        (tmp_path / draft).write_bytes(b"ptn")
+        values.update(dflash=True, dflash_draft=str(tmp_path / draft))
+    unset = glimmer.server_options(model, load_settings(values))
+    # Unset, a 1.0 serve is exactly as before: no KV option at all.
+    assert "--kv-storage" not in unset and load_settings(values).native_kv_storage == "fp16"
+    monkeypatch.setattr(glimmer, "native_kv_q4_1_supported", lambda: True)
+    q4_1 = glimmer.server_options(model, load_settings({**values, "native_kv_storage": "q4_1"}))
+    device = unset.index("--native-device")
+    assert q4_1 == [*unset[:device + 2], "--kv-storage", "q4_1", *unset[device + 2:]]
+    assert flag(q4_1, "--hf-tokenizer").endswith("glimmer_1_0")
+
+
+USAGE = "usage: serve_batching [-h] --worker-bin WORKER_BIN [--kv-storage {fp32,q4_gs32_zpf16,q4_1}]"
+
+
+@pytest.mark.parametrize(("printed", "raised", "supported"), [
+    ("", None, True),
+    # Accepted: the placeholder worker path fails a later check.
+    (f"{USAGE}\nserve_batching: error: --worker-bin must name an executable file or command on PATH", SystemExit, True),
+    (f"{USAGE}\nserve_batching: error: --kv-storage and --kv-quant-impl need --backend mlx or cuda; use --native-kv-dtype",
+     SystemExit, False),
+    # Unknown: the probe did not run, or stopped before it could reach the KV check.
+    ("", RuntimeError, None),
+    (f"{USAGE}\nserve_batching: error: the following arguments are required: --session-dir", SystemExit, None),
+])
+def test_q4_1_kv_needs_a_launcher_seen_to_accept_it(monkeypatch, printed, raised, supported):
+    import sys
+    import types
+
+    def parse(options):
+        assert options[options.index("--backend") + 1] == "native" and flag(options, "--kv-storage") == "q4_1"
+        print(printed, file=sys.stderr)
+        if raised is not None:
+            raise raised(2)
+
+    vendor = types.ModuleType("muse_inference._vendor")
+    package = types.ModuleType("muse_inference._vendor.glimmer")
+    package.serve_batching = types.SimpleNamespace(_parse_args=parse)
+    vendor.glimmer = package
+    monkeypatch.setitem(sys.modules, "muse_inference._vendor", vendor)
+    monkeypatch.setitem(sys.modules, "muse_inference._vendor.glimmer", package)
+    glimmer.native_kv_q4_1_supported.cache_clear()
+    try:
+        assert glimmer.native_kv_q4_1_supported() is supported
+    finally:
+        glimmer.native_kv_q4_1_supported.cache_clear()
+
+
+def test_the_q4_1_kv_probe_agrees_with_the_staged_launcher(tmp_path):
+    from importlib.util import find_spec
+
+    if find_spec("muse_inference._vendor") is None:
+        pytest.skip("Unstaged source checkout: needs the staged serving launcher")
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    glimmer.native_kv_q4_1_supported.cache_clear()
+    try:
+        if glimmer.native_kv_q4_1_supported():
+            options = glimmer.server_options(model, load_settings({"native_device": "gpu", "native_kv_storage": "q4_1"}))
+            assert parsed_by_the_launcher(options).kv_storage == "q4_1"
+        else:
+            options = glimmer.server_options(model, load_settings({"native_device": "gpu"}))
+            with pytest.raises(SystemExit):
+                parsed_by_the_launcher([*options, "--kv-storage", "q4_1"])
+    finally:
+        glimmer.native_kv_q4_1_supported.cache_clear()
+
+
+def test_cpu_threads_are_for_ptn_models_and_never_negative(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    options = glimmer.server_options(tmp_path / "model.pte", load_settings({"native_cpu_threads": 16}))
+    # The launcher refuses --native-cpu-threads for a non-native backend.
+    assert "--native-cpu-threads" not in options
+    with pytest.raises(ValueError):
+        load_settings({"native_cpu_threads": -1})
+
+
+def test_serve_takes_the_cpu_threads(tmp_path, monkeypatch):
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve", "--model", str(model), "--native-cpu-threads", "8"]) == 0
+    assert serve.call_args.args[1].native_cpu_threads == 8
+    assert main(["serve", "--model", str(model)]) == 0
+    assert serve.call_args.args[1].native_cpu_threads == 0
+
+
+def test_serve_takes_the_dflash_stats_flag(tmp_path, monkeypatch):
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve", "--model", str(model), "--native-dflash-stats"]) == 0
+    assert serve.call_args.args[1].native_dflash_stats is True
+    assert main(["serve", "--model", str(model)]) == 0
+    assert serve.call_args.args[1].native_dflash_stats is False
 
 
 def test_drafts_are_not_models(tmp_path):

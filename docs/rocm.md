@@ -25,7 +25,7 @@ python -m pip install ./muse_inference-*+rocm10.0-*.whl
 
 Upgrade the same way, from GitHub Releases: `pip install -U muse-inference` would replace the ROCm build with the next PyPI wheel.
 
-The ROCm build serves `.ptn` models, and the bundled catalog lists none yet, so serve a local `.ptn` export by its path; with `--dflash`, a DFlash draft (`dflash.ptn` or `dflash2.ptn`) next to it is used for speculative decoding:
+The ROCm build serves `.ptn` models, and the bundled catalog lists none yet, so serve a local `.ptn` export by its path; a DFlash draft (`dflash.ptn` or `dflash2.ptn`) next to it turns on speculative decoding:
 
 ```sh
 muse-inference serve --model /path/to/model.ptn

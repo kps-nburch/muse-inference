@@ -1,5 +1,7 @@
-# Serving defaults. Top-level settings apply to both backends.
-# Within this file or a --config file, the active backend's table overrides the top level.
+# Serving defaults. Top-level settings apply to every model; [backends.metal] (macOS)
+# or [backends.cuda] (Linux) overrides them on that platform, within this file or a
+# --config file, except that a .ptn takes dflash, device, kv_cache and dflash_draft
+# from [backends.native] only. device, kv_cache and dflash_draft are refused outside it.
 # Precedence: CLI flags > explicit --config file > pulled model defaults > this file.
 # Relative model paths use the current directory. Relative tokenizer paths use
 # the package resources. Worker names refer to executables in the package.
@@ -42,17 +44,9 @@ prefix_checkpoint_prompt_end = "every"
 # Draft proposals per step when DFlash is enabled. 0 uses the exported maximum.
 dflash_n_draft = 7
 
-# Device for .ptn models: "auto" uses the GPU when one is present, else the CPU.
-native_device = "auto"
 
-# DFlash for .ptn models on the CPU, where it can be slower than plain decoding.
-native_dflash_on_cpu = false
-
-# DFlash or DFlash2 draft .ptn for a .ptn model. Without it, serve looks for
-# dflash.ptn or dflash2.ptn next to the model. Setting it turns DFlash on.
-# dflash_draft = "/absolute/path/to/dflash.ptn"
-
-# Default decoding mode for a local export. A pulled model supplies its own mode.
+# Default decoding mode for a local .pte. A pulled model supplies its own mode;
+# a .ptn follows [backends.native] dflash instead.
 [backends.metal]
 dflash = true
 
@@ -74,3 +68,17 @@ device_optimized_linears = true
 
 [backends.cuda]
 dflash = false
+
+# .ptn models (ExecuTorch's native backend).
+[backends.native]
+# "auto" uses the GPU when one is present, else the CPU; "gpu" or "cpu" forces one.
+device = "auto"
+# KV cache. "fp16" is unquantized: F16 on a GPU (F32 on the CPU). "q4_1" packs the
+# full-attention layers' keys and values in Q4_1 and needs an ExecuTorch launcher
+# that accepts --kv-storage q4_1 for the native backend.
+kv_cache = "fp16"
+# DFlash on a GPU when a draft is set or found next to the model.
+dflash = true
+# DFlash or DFlash2 draft .ptn. Without it, serve looks for dflash.ptn or
+# dflash2.ptn next to the model.
+# dflash_draft = "/absolute/path/to/dflash.ptn"
