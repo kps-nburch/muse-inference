@@ -64,7 +64,10 @@ def native_device(settings: Settings) -> str:
 
 def native_options(settings: Settings, device: str) -> list[str]:
     # The launcher picks the KV cache type per device: F16 on a GPU, F32 on the CPU.
-    return ["--native-device", device]
+    options = ["--native-device", device]
+    if settings.native_cpu_threads:
+        options.extend(["--native-cpu-threads", str(settings.native_cpu_threads)])
+    return options
 
 
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")

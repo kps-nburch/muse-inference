@@ -242,6 +242,39 @@ def test_serve_takes_the_verify_row_cap(tmp_path, monkeypatch):
     assert serve.call_args.args[1].native_dflash_max_verify_rows is None
 
 
+@pytest.mark.parametrize(("threads", "passed"), [(0, None), (16, "16")])
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_cpu_threads_reach_the_launcher_only_when_set(tmp_path, threads, passed, device):
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    options = glimmer.server_options(model, load_settings({"native_device": device, "native_cpu_threads": threads}))
+    if passed is None:
+        assert "--native-cpu-threads" not in options
+    else:
+        assert flag(options, "--native-cpu-threads") == passed
+    assert parsed_by_the_launcher(options).native_cpu_threads == (int(passed) if passed else None)
+
+
+def test_cpu_threads_are_for_ptn_models_and_never_negative(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    options = glimmer.server_options(tmp_path / "model.pte", load_settings({"native_cpu_threads": 16}))
+    # The launcher refuses --native-cpu-threads for a non-native backend.
+    assert "--native-cpu-threads" not in options
+    with pytest.raises(ValueError):
+        load_settings({"native_cpu_threads": -1})
+
+
+def test_serve_takes_the_cpu_threads(tmp_path, monkeypatch):
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve", "--model", str(model), "--native-cpu-threads", "8"]) == 0
+    assert serve.call_args.args[1].native_cpu_threads == 8
+    assert main(["serve", "--model", str(model)]) == 0
+    assert serve.call_args.args[1].native_cpu_threads == 0
+
+
 def test_serve_takes_the_dflash_stats_flag(tmp_path, monkeypatch):
     model = tmp_path / "glimmer.ptn"
     model.write_bytes(b"ptn")

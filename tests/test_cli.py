@@ -247,6 +247,7 @@ def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_pat
         (["--dflash-draft", "/missing/dflash2.ptn"], None),
         (["--native-dflash-stats"], None),
         (["--native-dflash-max-verify-rows", "24"], None),
+        (["--native-cpu-threads", "16"], None),
         ([], 'kv_storage = "q4_gs32_zpf16"\n'),
         ([], "[backends.metal]\nhelion_attention = false\n[backends.cuda]\nhelion_attention = false\n"),
     ],
@@ -471,3 +472,16 @@ def test_a_server_that_returns_after_a_failed_startup_still_fails(serve_with_sta
         with pytest.raises(SystemExit) as stopped:
             serve(RuntimeError("broken adapter"))
         assert stopped.value.code == 3
+
+
+def test_every_setting_is_compared_named_or_knowingly_reused_by_script_mode():
+    from muse_inference.cli import UNADVERTISED_SETTINGS
+    from muse_inference.config import Settings
+
+    # A running server advertises its model ID, and scripts find it at its address.
+    advertised, address = {"model_id"}, {"model", "host", "port"}
+    # Script mode reuses a running server whatever these say; a new setting must join one of these sets.
+    reused = {"worker", "tool_parser", "reasoning_efforts", "context", "concurrency", "prefix_cache_entries",
+              "prefix_checkpoint_prompt_end", "dflash", "dflash_n_draft"}
+    assert set(Settings.model_fields) == advertised | address | UNADVERTISED_SETTINGS | reused
+    assert not UNADVERTISED_SETTINGS & (advertised | address | reused)
