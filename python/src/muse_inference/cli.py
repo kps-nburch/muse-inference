@@ -10,7 +10,9 @@ from .resources import resource_path
 
 CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
 #: Settings a running server does not advertise: script mode reuses one only when none is set.
-UNADVERTISED_SETTINGS = frozenset({"tokenizer", "kv_storage", "helion_attention", "device_optimized_linears"})
+UNADVERTISED_SETTINGS = frozenset({
+    "tokenizer", "kv_storage", "helion_attention", "device_optimized_linears", "native_device",
+})
 
 
 def tokenizer_folder(value: str) -> str:
@@ -95,7 +97,8 @@ both override the selected model's defaults. Temperature and max_tokens are set
 by the client on each request.""",
     )
     command.add_argument("--config", type=Path, help="TOML overrides; read only when explicitly supplied")
-    command.add_argument("--model", help="Local .pte file or directory containing one .pte; otherwise use the selected model")
+    command.add_argument("--model", help="Local .pte or .ptn file, or a directory holding one (with one of each, this build's format); "
+        "otherwise use the selected model")
     command.add_argument(
         "--tokenizer", type=tokenizer_folder, metavar="DIR",
         help="Tokenizer folder: an absolute path or a bundled path such as tokenizers/glimmer_1_5",
@@ -134,6 +137,11 @@ by the client on each request.""",
     command.add_argument(
         "--device-optimized-linears", action=argparse.BooleanOptionalAction, default=None,
         help=f"Mac: run the Helion linear kernels a model was exported with (default: {default_value('device_optimized_linears')})",
+    )
+    command.add_argument(
+        "--native-device",
+        choices=["auto", "gpu", "cpu"],
+        help=f"Device for .ptn models (default: {default_value('native_device')})",
     )
     return root
 
@@ -206,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 return launch_script(None, settings, script, script_args)
         check_platform()
+        pulled = None
         if settings.model:
             model = Path(settings.model)
         else:
@@ -221,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
         if model is None:
             raise ValueError("Run muse-inference pull glimmer_1_0 or pass --model /path/to/model.pte.")
         model = resolve_model(model)
+        if model.suffix == ".ptn" and settings.dflash and "dflash" not in values and not pulled:
+            # The platform's DFlash default describes a .pte, which carries its own draft.
+            settings = settings.model_copy(update={"dflash": False})
         print(f"Model: {model.absolute()}", file=sys.stderr, flush=True)
         print(
             f"Config: {settings.model_dump_json(exclude={'model'}, indent=2)}",

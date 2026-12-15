@@ -13,7 +13,7 @@ from . import glimmer
 from .config import Settings
 from .glimmer import server_options as server_options
 from .glimmer import supports_images as supports_images
-from .resources import native_dir
+from .resources import native_dir, served_model_suffix
 
 MINIMUM_MACOS = (26, 2)
 
@@ -62,21 +62,30 @@ class QueuedRequests:
             await self.app(scope, receive, send)
 
 
+MODEL_SUFFIXES = (".pte", ".ptn")
+
+
 def resolve_model(path: Path) -> Path:
     path = path.expanduser()
     if path.is_dir():
-        models = sorted(file for file in path.iterdir() if file.is_file() and file.suffix == ".pte")
+        models = sorted(
+            file for file in path.iterdir() if file.is_file() and file.suffix in MODEL_SUFFIXES
+        )
         if not models:
-            raise ValueError(f"No .pte file found directly in {path}.")
+            raise ValueError(f"No .pte or .ptn file found directly in {path}.")
+        # A folder holding one export per build gives each build its own format.
+        served = [file for file in models if file.suffix == served_model_suffix()]
+        if len(models) > 1 and len(served) == 1:
+            return served[0]
         if len(models) > 1:
             raise ValueError(
-                f"Multiple .pte files in {path}. Pass the explicit file with --model:\n"
+                f"Multiple models in {path}. Pass the explicit file with --model:\n"
                 + "\n".join(f"  {file}" for file in models)
             )
         return models[0]
-    if not path.is_file() or path.suffix != ".pte":
+    if not path.is_file() or path.suffix not in MODEL_SUFFIXES:
         raise ValueError(
-            f"Expected an existing .pte file or export directory: {path}.\n"
+            f"Expected an existing .pte or .ptn file or export directory: {path}.\n"
             "Run muse-inference pull --list to choose a model to download, "
             "or use --model /path/to/model.pte for a local file."
         )

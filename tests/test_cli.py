@@ -242,13 +242,14 @@ def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_pat
         (["--no-helion-attention"], None),
         (["--helion-attention"], None),
         (["--no-device-optimized-linears"], None),
+        (["--native-device", "cpu"], None),
         ([], 'kv_storage = "q4_gs32_zpf16"\n'),
         ([], "[backends.metal]\nhelion_attention = false\n[backends.cuda]\nhelion_attention = false\n"),
     ],
 )
 def test_requested_serving_settings_start_own_script_server(tmp_path, monkeypatch, flags, config):
-    # A running server cannot show its KV storage or Helion setting, so a script
-    # asking for either must not reuse one that may run with the other.
+    # A running server cannot show its KV storage, Helion setting or native device, so a
+    # script asking for any of them must not reuse one that may run with another.
     from muse_inference import download, launch
 
     model = tmp_path / "selected.pte"
@@ -307,7 +308,7 @@ def test_default_serve_reports_missing_model(capsys, tmp_path, monkeypatch):
 def test_invalid_model_path_is_reported(tmp_path, name, capsys):
     (tmp_path / "model.json").write_text("{}")
     assert main(["serve", "--model", str(tmp_path / name)]) == 1
-    assert "Expected an existing .pte file" in capsys.readouterr().err
+    assert "Expected an existing .pte or .ptn file" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("contents", [[], ["nested/model.pte"], ["first.pte", "second.pte"]])
@@ -322,7 +323,7 @@ def test_directory_requires_exactly_one_immediate_pte(tmp_path, contents, capsys
         assert "Pass the explicit file with --model" in error
         assert "first.pte" in error and "second.pte" in error
     else:
-        assert "No .pte file found directly" in error
+        assert "No .pte or .ptn file found directly" in error
 
 
 def test_explicit_file_still_works_in_directory_with_multiple_models(tmp_path, monkeypatch):
