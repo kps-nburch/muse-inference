@@ -13,7 +13,7 @@ CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
 UNADVERTISED_SETTINGS = frozenset({
     "tokenizer", "kv_storage", "helion_attention", "device_optimized_linears", "native_device",
     "native_dflash_on_cpu", "dflash_draft", "native_dflash_stats", "native_dflash_max_verify_rows",
-    "native_cpu_threads",
+    "native_cpu_threads", "native_kv_storage",
 })
 
 
@@ -149,6 +149,12 @@ by the client on each request.""",
     command.add_argument(
         "--native-cpu-threads", type=int, metavar="N",
         help=f"CPU threads for .ptn models; 0 keeps the engine's default (default: {default_value('native_cpu_threads')})",
+    )
+    command.add_argument(
+        "--native-kv-storage",
+        choices=["fp16", "q4_1"],
+        help="KV cache of .ptn models: fp16 is unquantized (F16 on a GPU); q4_1 packs the full-attention "
+        f"layers in Q4_1 and needs a launcher that supports it (default: {default_value('native_kv_storage')})",
     )
     command.add_argument(
         "--native-dflash-on-cpu", action=argparse.BooleanOptionalAction, default=None,

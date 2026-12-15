@@ -38,6 +38,7 @@ class Settings(BaseModel):
     native_dflash_stats: bool = False
     native_dflash_max_verify_rows: int | None = Field(default=None, ge=0)
     native_cpu_threads: int = Field(default=0, ge=0)
+    native_kv_storage: Literal["fp16", "q4_1"] = "fp16"
 
 
 def _read_config(path: Path) -> dict:
