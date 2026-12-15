@@ -4,6 +4,8 @@ The ROCm build is published on [GitHub Releases](https://github.com/meta-models/
 
 ## Install
 
+If you created the environment with `uv venv`, use `uv pip install --python .venv/bin/python` instead of `python -m pip install` in the commands below.
+
 Install the ROCm 10.0 runtime into the same Python environment, from AMD's package index only (these packages have no other dependencies). The device package, `rocm-sdk-device-<arch>`, carries the rocBLAS and hipBLASLt GPU kernels for one GPU architecture (about 1.6 GB for gfx942), so install the one for your GPU. For an MI300X or MI325X that is gfx942:
 
 ```sh
@@ -23,7 +25,7 @@ Or use a system-wide ROCm 10.0 installation instead. Then download the `+rocm10.
 python -m pip install ./muse_inference-*+rocm10.0-*.whl
 ```
 
-Upgrade the same way, from GitHub Releases: `pip install -U muse-inference` would replace the ROCm build with the next PyPI wheel.
+Upgrade the same way, from GitHub Releases: `python -m pip install -U muse-inference` would replace the ROCm build with the next PyPI wheel.
 
 The ROCm build serves `.ptn` models, and the bundled catalog lists none yet, so serve a local `.ptn` export by its path; a DFlash draft (`dflash.ptn` or `dflash2.ptn`) next to it turns on speculative decoding:
 

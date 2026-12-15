@@ -19,7 +19,7 @@ conda activate muse-inference
 Or [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```sh
-uv venv --python 3.12 --seed .venv
+uv venv --python 3.12 .venv
 source .venv/bin/activate
 ```
 
@@ -30,6 +30,9 @@ source .venv/bin/activate
 Download **one wheel** from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) into an empty folder. Choose `macosx_26_0_arm64` for Apple silicon on macOS 26.2+, or `manylinux_2_34_x86_64` without `+rocm` for x86-64 Linux with glibc 2.34+ and an NVIDIA driver supporting CUDA 13.2 (0.1.0rc3 has no CUDA wheel: use 0.1.0rc2 for NVIDIA GPUs). For an AMD GPU, follow [AMD GPUs (ROCm)](#amd-gpus-rocm) instead. From that folder, run:
 
 ```sh
+# uv venv:
+uv pip install --python .venv/bin/python ./muse_inference-*.whl
+# Conda:
 python -m pip install ./muse_inference-*.whl
 muse-inference pull glimmer
 muse-inference serve
@@ -45,6 +48,11 @@ This opens a server at `http://127.0.0.1:8000`. Press **Ctrl+C** to stop it.
 The ROCm build ships on [GitHub Releases](https://github.com/meta-models/muse-inference/releases) only, as the `+rocm10.0` wheel. It serves `.ptn` models, and the bundled catalog lists none yet, so serve a local `.ptn` export by its path. First install AMD's ROCm 10.0 runtime into the same environment, with the device package for your GPU (`gfx942` for an MI300X or MI325X), then the wheel:
 
 ```sh
+# uv venv:
+uv pip install --python .venv/bin/python --index-url https://stable.repo.amd.com/rocm/whl-next/ \
+  rocm-sdk-core==10.0.0 rocm-sdk-libraries==10.0.0 rocm-sdk-device-gfx942==10.0.0
+uv pip install --python .venv/bin/python ./muse_inference-*+rocm10.0-*.whl
+# Conda:
 python -m pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ \
   rocm-sdk-core==10.0.0 rocm-sdk-libraries==10.0.0 rocm-sdk-device-gfx942==10.0.0
 python -m pip install ./muse_inference-*+rocm10.0-*.whl
@@ -81,7 +89,10 @@ xcodebuild -downloadComponent MetalToolchain
 From the repository root, install the package and build the native worker. Source builds need Git read access to the pinned private ExecuTorch fork, the `third-party/executorch` submodule, through the SSH remote in `.gitmodules`. If you already initialized the old submodule, first save any local ExecuTorch edits, then run `git submodule sync -- third-party/executorch` and `git submodule update --init -- third-party/executorch`. Installing a prebuilt wheel does not require access to the fork.
 
 ```sh
-pip install -e .
+# uv venv:
+uv pip install --python .venv/bin/python -e .
+# Conda:
+python -m pip install -e .
 ```
 
 </details>
