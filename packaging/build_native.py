@@ -239,12 +239,15 @@ def package_rocm(*, editable: bool) -> None:
 
 
 # Helion attention kernels for the worker's off-graph KV cache, pinned for the
-# Apple M5 Max (BF16 and 4-bit K/V). The runtime registers them for that GPU
-# only and runs them when ET_MLX_ENABLE_HELION_CACHE_KERNELS=1, which the server
-# sets by default; every other call keeps MLX's attention.
+# Apple M5 Max and the Apple M4 Max (BF16 and 4-bit K/V). The runtime registers
+# each source for the GPU it was generated on only and runs them when
+# ET_MLX_ENABLE_HELION_CACHE_KERNELS=1, which the server sets by default; every
+# other call keeps MLX's attention.
 HELION_CACHE_KERNELS = (
     "examples/models/muse-glimmer/helion_kernels/m5_max_offgraph_bf16_kernels.cpp",
     "examples/models/muse-glimmer/helion_kernels/m5_max_offgraph_q4_kernels.cpp",
+    "examples/models/muse-glimmer/helion_kernels/m4_max_offgraph_bf16_kernels.cpp",
+    "examples/models/muse-glimmer/helion_kernels/m4_max_offgraph_q4_kernels.cpp",
 )
 
 
