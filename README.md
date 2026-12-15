@@ -39,10 +39,6 @@ muse-inference serve
 
 The server listens at `http://127.0.0.1:8000`. Press **Ctrl+C** to stop it. If the installer can’t find the wheel, run `pwd` and `ls *.whl`: you should be in the download folder with exactly one `.whl` file.
 
-### AMD GPUs (ROCm)
-
-For installation, upgrades and serving a local `.ptn` export on AMD hardware, see [AMD GPUs (ROCm)](docs/rocm.md#install).
-
 > **Temporary — remove before the Glimmer 1.5 release:** The example below is for testing local release candidates.
 
 For a local release-candidate `.pte`, you can choose the tokenizer folder directly:
@@ -52,6 +48,15 @@ muse-inference serve --model /path/to/rc.pte --tokenizer tokenizers/glimmer_1_5
 ```
 
 Use an absolute folder path for a tokenizer outside the package. Relative tokenizer paths refer to bundled resources. The server renders with that folder’s chat template; the bundled `glimmer_1_0` keeps its original serving template for compatibility. With the 1.5 template, `reasoning_effort` accepts `low`, `medium`, `high`, and `xhigh` (default).
+
+<a id="amd-gpus-rocm"></a>
+
+<details>
+<summary>AMD GPUs (ROCm)</summary>
+
+See the [ROCm guide](docs/rocm.md#install) to install or upgrade the GitHub-only wheel, select the runtime for your GPU, and serve a local `.ptn` model.
+
+</details>
 
 <details>
 <summary>Install from source</summary>
@@ -80,7 +85,7 @@ This builds into the environment of that `python`, using its pip if installed or
 
 Pick one:
 
-**1. Coding agent**
+### 1. Coding agent
 
 Install [Pi](https://github.com/earendil-works/pi),
 [Oh My Pi](https://omp.sh), [Hermes Agent](https://hermes-agent.nousresearch.com/),
@@ -93,7 +98,7 @@ muse-inference serve pi
 Replace `pi` with `omp`, `hermes`, or `opencode` as needed.
 Quitting the agent stops the server.
 
-**2. Chat in your browser**
+### 2. Chat in your browser
 
 Install [Open WebUI](https://openwebui.com/) with [uv](https://docs.astral.sh/uv/getting-started/installation/), then launch it:
 
@@ -106,7 +111,7 @@ Opens `http://127.0.0.1:8080`. Chats stay on your machine.
 
 <img src="img/open-webui-demo.png" alt="Chatting with Muse Glimmer in Open WebUI" width="600">
 
-**3. Python**
+### 3. Python
 
 ```python
 from muse_inference import Client
@@ -115,10 +120,10 @@ g = Client()
 print(g.generate("Name a coffee shop on the moon."))
 ```
 
-Chat with history:
+Chat:
 
 ```python
-messages = [{"role": "user", "content": "Give that shop a tagline."}]
+messages = [{"role": "user", "content": "Give a coffee shop on the moon a tagline."}]
 print(g.chat(messages)["choices"][0]["message"]["content"])
 ```
 
@@ -128,7 +133,7 @@ With an image:
 print(g.generate("What's in this photo?", image="photo.jpg"))
 ```
 
-**4. HTTP API**
+### 4. HTTP API
 
 ```sh
 curl http://127.0.0.1:8000/v1/chat/completions \
