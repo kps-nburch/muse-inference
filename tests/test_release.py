@@ -350,7 +350,7 @@ def test_workflow_requires_all_tests_before_publish():
             assert '${MUSE_INFERENCE_SMOKE_BUDGET_SCALE:+--token-budget-scale "$MUSE_INFERENCE_SMOKE_BUDGET_SCALE"}' in smoke["run"]
             assert "${{" not in smoke["run"]
             assert upload["with"]["retention-days"] == "7"
-            # An optional second model, served with the default profile, has its own preflight, report and upload.
+            # An optional second model has its own preflight, serving profile variables, report and upload.
             second = "vars.MUSE_INFERENCE_ROCM_SECOND_MODEL_PATH != ''"
             preflight = next(s for s in build_steps if s.get("name") == "Check the second local ROCm smoke model")
             assert preflight["if"] == second and build_steps.index(preflight) < build_steps.index(build)
@@ -369,7 +369,11 @@ def test_workflow_requires_all_tests_before_publish():
             assert extra["if"] == f"matrix.python == '3.13' && {second}"
             assert extra["env"]["MUSE_INFERENCE_SECOND_MODEL_PATH"] == "${{ vars.MUSE_INFERENCE_ROCM_SECOND_MODEL_PATH }}"
             assert '--model "$MUSE_INFERENCE_SECOND_MODEL_PATH" --native-device gpu' in extra["run"]
-            assert "--output second-model-reports" in extra["run"] and "--tokenizer" not in extra["run"]
+            assert "--output second-model-reports" in extra["run"] and "${{" not in extra["run"]
+            assert extra["env"]["MUSE_INFERENCE_SECOND_TOKENIZER"] == "${{ vars.MUSE_INFERENCE_ROCM_SECOND_TOKENIZER }}"
+            assert '${MUSE_INFERENCE_SECOND_TOKENIZER:+--tokenizer "$MUSE_INFERENCE_SECOND_TOKENIZER"}' in extra["run"]
+            assert extra["env"]["MUSE_INFERENCE_SECOND_BUDGET_SCALE"] == "${{ vars.MUSE_INFERENCE_ROCM_SECOND_SMOKE_BUDGET_SCALE }}"
+            assert '${MUSE_INFERENCE_SECOND_BUDGET_SCALE:+--token-budget-scale "$MUSE_INFERENCE_SECOND_BUDGET_SCALE"}' in extra["run"]
             report = next(s for s in test_steps if "upload-artifact" in s.get("uses", "") and "second-model" in s["with"]["name"])
             assert report["with"]["path"] == "second-model-reports/" and report["with"]["retention-days"] == "7"
             assert report["if"] == f"always() && matrix.python == '3.13' && {second}"

@@ -195,12 +195,17 @@ jobs:
           MUSE_INFERENCE_SMOKE_BUDGET_SCALE: ${{ inputs.model-path && vars.MUSE_INFERENCE_ROCM_SMOKE_BUDGET_SCALE || '' }}
       - name: Smoke test the installed wheel with a second live model
         if: matrix.python == '3.13' && vars.MUSE_INFERENCE_ROCM_SECOND_MODEL_PATH != ''
-        # The package's default serving profile: its tokenizer and turn budgets.
+        # Its tokenizer profile and token budget scale are passed only when their repository variables are set;
+        # otherwise the package's default serving profile applies.
         run: >-
           python packaging/smoke_wheel.py --model "$MUSE_INFERENCE_SECOND_MODEL_PATH" --native-device gpu
           --output second-model-reports
+          ${MUSE_INFERENCE_SECOND_TOKENIZER:+--tokenizer "$MUSE_INFERENCE_SECOND_TOKENIZER"}
+          ${MUSE_INFERENCE_SECOND_BUDGET_SCALE:+--token-budget-scale "$MUSE_INFERENCE_SECOND_BUDGET_SCALE"}
         env:
           MUSE_INFERENCE_SECOND_MODEL_PATH: ${{ vars.MUSE_INFERENCE_ROCM_SECOND_MODEL_PATH }}
+          MUSE_INFERENCE_SECOND_TOKENIZER: ${{ vars.MUSE_INFERENCE_ROCM_SECOND_TOKENIZER }}
+          MUSE_INFERENCE_SECOND_BUDGET_SCALE: ${{ vars.MUSE_INFERENCE_ROCM_SECOND_SMOKE_BUDGET_SCALE }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
