@@ -36,6 +36,7 @@ class Settings(BaseModel):
     native_dflash_on_cpu: bool
     dflash_draft: str | None = None
     native_dflash_stats: bool = False
+    native_dflash_max_verify_rows: int | None = Field(default=None, ge=0)
 
 
 def _read_config(path: Path) -> dict:
