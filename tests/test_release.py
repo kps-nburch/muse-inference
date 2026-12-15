@@ -461,3 +461,132 @@ def test_verify_draft_assets_before_publication(release, monkeypatch, existing_d
     assert str(candidate / "SHA256SUMS") in upload
     if not damage:
         assert "--draft=false" in actions[-1]
+
+
+ROCM = "linux-x86_64-rocm-10_0"
+
+
+def add_github_only_row(module, artifacts, *, name_version=None, metadata_version=None):
+    """A GitHub-only ROCm row that shares the CUDA row's wheel tag under a local version."""
+    path = module.ROOT / ".github/release-platforms.json"
+    entries = json.loads(path.read_text())
+    entries[ROCM] = {
+        **entries["linux-x86_64-cuda-13_2"], "runner": ["self-hosted", ROCM], "workflow": "rocm_wheel.yml",
+        "description": "ROCm fixture", "local_version": "rocm10.0",
+    }
+    path.write_text(json.dumps(entries))
+    tag, version = entries[ROCM]["wheel_tag"], "1.2.0.dev1+rocm10.0"
+    directory = artifacts / f"muse-inference-{ROCM}"
+    directory.mkdir()
+    with zipfile.ZipFile(directory / f"muse_inference-{name_version or version}-{tag}.whl", "w") as archive:
+        archive.writestr(f"muse_inference-{version}.dist-info/METADATA",
+                         f"Name: muse-inference\nVersion: {metadata_version or version}\n")
+        archive.writestr(f"muse_inference-{version}.dist-info/WHEEL", f"Wheel-Version: 1.0\nTag: {tag}\n")
+        archive.writestr("muse_inference/_vendor/provenance.json", json.dumps({"revision": "b" * 40}))
+        archive.writestr("muse_inference/_native/worker", ROCM)
+    return directory
+
+
+def test_github_only_row_shares_a_pypi_tag_under_its_local_version(release):
+    module, artifacts, candidate = release
+    module.record(add_github_only_row(module, artifacts), ROCM)
+    module.collect(artifacts, candidate, False)
+    names = {w["filename"] for w in module.load_bundle(candidate)["wheels"]}
+    assert "muse_inference-1.2.0.dev1+rocm10.0-py3-none-manylinux_2_28_x86_64.whl" in names
+    assert len(names) == 3
+    assert set(module.pypi_platforms()) == {"darwin-arm64", "linux-x86_64-cuda-13_2"}
+
+
+@pytest.mark.parametrize(("name_version", "metadata_version", "error"), [
+    ("1.2.0.dev1", None, r"Expected muse_inference-1\.2\.0\.dev1\+rocm10\.0-"),
+    ("1.2.0.dev1+rocm6.4", None, r"Expected muse_inference-1\.2\.0\.dev1\+rocm10\.0-"),
+    (None, "1.2.0.dev1", "Package metadata differs"),
+])
+def test_github_only_wheel_carries_its_local_version(release, name_version, metadata_version, error):
+    module, artifacts, _ = release
+    directory = add_github_only_row(module, artifacts, name_version=name_version, metadata_version=metadata_version)
+    with pytest.raises(ValueError, match=error):
+        module.record(directory, ROCM)
+
+
+@pytest.mark.parametrize("local", ["ROCm10.0", "rocm 10.0", "+rocm10.0", "rocm10.", "", 10])
+def test_invalid_local_versions_are_rejected(release, local):
+    module, _, _ = release
+    path = module.ROOT / ".github/release-platforms.json"
+    entries = json.loads(path.read_text())
+    entries[ROCM] = {**entries["linux-x86_64-cuda-13_2"], "local_version": local}
+    path.write_text(json.dumps(entries))
+    with pytest.raises(ValueError, match="Invalid local version"):
+        module.plan()
+
+
+def test_rows_sharing_a_local_version_must_not_overlap(release):
+    module, _, _ = release
+    path = module.ROOT / ".github/release-platforms.json"
+    entries = json.loads(path.read_text())
+    for name in (ROCM, f"{ROCM}-copy"):
+        entries[name] = {**entries["linux-x86_64-cuda-13_2"], "local_version": "rocm10.0"}
+    path.write_text(json.dumps(entries))
+    with pytest.raises(ValueError, match="Overlapping"):
+        module.plan()
+
+
+@pytest.mark.parametrize("tag", ["py3-none-macosx_26_0_arm64", "py3-none-manylinux_2_34_x86_64.macosx_26_0_arm64"])
+def test_only_linux_rows_may_set_a_local_version(release, tag):
+    module, _, _ = release
+    path = module.ROOT / ".github/release-platforms.json"
+    entries = json.loads(path.read_text())
+    entries[ROCM] = {**entries["linux-x86_64-cuda-13_2"], "wheel_tag": tag, "local_version": "rocm10.0"}
+    path.write_text(json.dumps(entries))
+    with pytest.raises(ValueError, match="Only Linux rows may set a local version"):
+        module.plan()
+
+
+@pytest.mark.parametrize("local", ["rocm10.00", "rocm10.0.00"])
+def test_local_versions_must_be_canonical(release, local):
+    # Installers compare numeric segments as numbers: rocm10.00 is the same wheel as rocm10.0.
+    module, _, _ = release
+    path = module.ROOT / ".github/release-platforms.json"
+    entries = json.loads(path.read_text())
+    entries[ROCM] = {**entries["linux-x86_64-cuda-13_2"], "local_version": "rocm10.0"}
+    entries[f"{ROCM}-copy"] = {**entries["linux-x86_64-cuda-13_2"], "local_version": local}
+    path.write_text(json.dumps(entries))
+    with pytest.raises(ValueError, match="Noncanonical local version"):
+        module.plan()
+
+
+@pytest.mark.parametrize("quickstart", [["muse-inference serve --model /path/to/model.ptn"], None])
+def test_a_platform_quickstart_is_shown_beside_the_shared_one(release, quickstart):
+    module, artifacts, candidate = release
+    module.record(add_github_only_row(module, artifacts), ROCM)
+    path = module.ROOT / ".github/release-platforms.json"
+    entries = json.loads(path.read_text())
+    if quickstart:
+        entries[ROCM]["quickstart"] = quickstart
+    path.write_text(json.dumps(entries))
+    module.collect(artifacts, candidate, False)
+    notes = module.install_notes(module.load_bundle(candidate), "owner/repo", "v1.2.0.dev1")
+    assert "muse-inference pull glimmer_1_0" in notes
+    assert (f"For `{ROCM}`, run instead:" in notes) is bool(quickstart)
+    assert ("muse-inference serve --model /path/to/model.ptn" in notes) is bool(quickstart)
+
+
+@pytest.mark.parametrize("quickstart", [[], "serve", [""], [1]])
+def test_a_platform_quickstart_must_be_commands(release, quickstart):
+    module, _, _ = release
+    path = module.ROOT / ".github/release-platforms.json"
+    entries = json.loads(path.read_text())
+    entries["linux-x86_64-cuda-13_2"]["quickstart"] = quickstart
+    path.write_text(json.dumps(entries))
+    with pytest.raises(ValueError, match="Invalid quickstart"):
+        module.plan()
+
+
+@pytest.mark.parametrize("github_only", [True, False])
+def test_release_notes_tell_local_version_users_to_upgrade_from_github(release, github_only):
+    module, artifacts, candidate = release
+    if github_only:
+        module.record(add_github_only_row(module, artifacts), ROCM)
+    module.collect(artifacts, candidate, False)
+    note = module.github_only_note(module.load_bundle(candidate)["wheels"])
+    assert ("`pip install -U muse-inference` replaces them with the next PyPI release" in note) is github_only
