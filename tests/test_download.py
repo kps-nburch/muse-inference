@@ -1389,6 +1389,32 @@ def test_pull_fetches_the_dflash_draft_and_serves_with_it(hub, dflash_catalog, m
     assert options[options.index("--dflash-draft") + 1] == str(model.with_name("dflash.ptn"))
 
 
+def test_list_marks_only_the_variant_serve_uses_when_variants_share_a_model(hub, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "shared-models.yaml"
+    path.write_text("""
+local:
+  backends:
+    metal:
+      platform: darwin-arm64
+      default_variant: drafted
+      variants:
+        drafted: {repo_id: owner/ptn, revision: abc123, directory: shared, files: [glimmer.ptn, dflash.ptn], dflash: true, dflash_draft: dflash.ptn}
+        drafted2: {repo_id: owner/ptn, revision: abc123, directory: shared, files: [glimmer.ptn, dflash2.ptn], dflash: true, dflash_draft: dflash2.ptn}
+        plain: {repo_id: owner/ptn, revision: abc123, directory: shared, files: [glimmer.ptn]}
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    files(hub, "shared/glimmer.ptn", "shared/dflash.ptn", "shared/dflash2.ptn")
+    download.snapshot_download.side_effect = None
+    download.snapshot_download.return_value = str(hub.snapshot)
+    for variant in ("drafted", "drafted2", "plain", "drafted"):
+        assert main(["pull", "local", "--variant", variant]) == 0
+        capsys.readouterr()
+        assert main(["pull", "--list"]) == 0
+        lines = [line.split() for line in capsys.readouterr().out.splitlines()]
+        assert [line[0] for line in lines if line and line[-1] == "[selected]"] == [variant], lines
+
+
 def test_discovered_variant_selects_the_model_and_fetches_its_draft(hub, dflash_catalog):
     files(hub, "glimmer-dflash2/glimmer.ptn", "glimmer-dflash2/dflash2.ptn", "glimmer-dflash2/README.md")
     assert main(["pull", "local", "--variant", "glimmer-dflash2"]) == 0

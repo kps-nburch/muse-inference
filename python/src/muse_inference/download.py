@@ -19,7 +19,15 @@ from huggingface_hub.errors import (
 from platformdirs import user_data_path
 from pydantic import model_validator
 
-from .catalog import DFLASH_DRAFTS, MODEL_SUFFIXES, ModelExport, ModelSource, is_model, load_catalog
+from .catalog import (
+    DFLASH_DRAFTS,
+    MODEL_SUFFIXES,
+    ModelExport,
+    ModelSource,
+    ServingProfile,
+    is_model,
+    load_catalog,
+)
 from .resources import installed_backend
 from .terminal import print_path
 
@@ -159,6 +167,12 @@ def _entry_path(path: Path) -> Path:
     return path.parent.resolve() / path.name
 
 
+def _served_choice(export: ModelExport) -> dict:
+    """The variant settings serve applies beyond its model file (files and digests describe the download)."""
+    fields = set(ModelExport.model_fields) - set(ServingProfile.model_fields) - {"files", "sha256"}
+    return export.model_dump(include=fields)
+
+
 def list_models(version: str | None = None) -> None:
     catalog = load_catalog()
     versions = catalog.models
@@ -199,16 +213,26 @@ def list_models(version: str | None = None) -> None:
             aliases = [alias for alias, name in catalog.aliases.items() if name == version]
             suffix = f" (aliases: {', '.join(sorted(aliases))})" if aliases else ""
             print(f"  {version}{suffix}")
+            exports = {name: _local_export(model.variants[name][target]) for name in variants}
+            # The variants whose model file is the selection's; variants can share one, and then
+            # the selection's saved settings name the variant serve uses.
+            path_matches = {name for name, local in exports.items()
+                            if local and selected and _entry_path(local[0]) == _entry_path(selected.path)}
+            if len(path_matches) > 1 and selected.files is not None:
+                path_matches = {
+                    name for name in path_matches
+                    if _served_choice(model.variants[name][target]) == _served_choice(selected)
+                }
             for name in variants:
                 source = model.variants[name][target]
-                local = _local_export(source)
+                local = exports[name]
                 labels = ["recommended"] if name == model.default_for(target, engines) else []
                 if source.runs_on() not in engines:
                     labels.append("needs the native backend" if source.runs_on() == "native" else "needs a .pte backend")
                 is_selected = False
                 if local is not None:
                     path, required = local
-                    is_selected = selected is not None and _entry_path(path) == _entry_path(selected.path)
+                    is_selected = name in path_matches
                     if any(p.is_file() or p.is_symlink() for p in required):
                         labels.append("downloaded" if all(p.is_file() for p in required) else "incomplete")
                         if is_selected:
