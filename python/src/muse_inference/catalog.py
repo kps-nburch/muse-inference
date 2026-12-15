@@ -56,6 +56,8 @@ class ModelExport(ServingProfile):
     files: list[str] | None = None
     # Optional SHA-256 per declared file; pull refuses a file whose bytes differ.
     sha256: dict[str, str] | None = None
+    # The DFlash draft this variant serves with, when its folder may hold more than one.
+    dflash_draft: str | None = None
 
     @field_validator("files")
     @classmethod
@@ -76,6 +78,12 @@ class ModelExport(ServingProfile):
             or not all(isinstance(v, str) and SHA256_DIGEST.fullmatch(v) for v in self.sha256.values())
         ):
             raise ValueError("sha256 must map declared export files to lowercase SHA-256 digests")
+        if self.dflash_draft is not None and (
+            self.dflash_draft not in DFLASH_DRAFTS
+            or not self.dflash
+            or (self.files is not None and self.dflash_draft not in self.files)
+        ):
+            raise ValueError(f"dflash_draft must be one of {', '.join(DFLASH_DRAFTS)}, declared in files, with dflash: true")
         return self
 
 

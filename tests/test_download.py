@@ -1258,6 +1258,15 @@ def test_list_marks_what_this_installation_serves(hub, ptn_catalog, monkeypatch,
     native: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, files: [a.ptn], sha256: {a.ptn: ABC}}}}
 """, "sha256 must map declared export files"),
     ("""
+    native: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, files: [a.ptn, dflash.ptn], dflash: true, dflash_draft: dflash2.ptn}}}
+""", "dflash_draft must be one of"),
+    ("""
+    native: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, files: [a.ptn, dflash2.ptn], dflash_draft: dflash2.ptn}}}
+""", "dflash_draft must be one of"),
+    ("""
+    native: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, dflash: true, dflash_draft: other.ptn}}}
+""", "dflash_draft must be one of"),
+    ("""
     native: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, files: [a.ptn], sha256: {b.ptn: '""" + "0" * 64 + """'}}}}
 """, "sha256 must map declared export files"),
 ])
@@ -1334,6 +1343,7 @@ local:
         glimmer-solo: {repo_id: owner/ptn, revision: abc123, directory: glimmer-solo, files: [glimmer.ptn]}
         glimmer-plain: {repo_id: owner/ptn, revision: abc123, directory: glimmer-plain}
         glimmer-declared2: {repo_id: owner/ptn, revision: abc123, directory: glimmer-declared2, dflash: true, files: [glimmer.ptn, dflash2.ptn]}
+        glimmer-pick2: {repo_id: owner/ptn, revision: abc123, directory: glimmer-pick2, dflash: true, dflash_draft: dflash2.ptn}
 """)
     monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
     monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
@@ -1348,6 +1358,8 @@ local:
     # A declared list wins: drafts next to the export that it does not name are ignored.
     ("glimmer-solo", ["glimmer.ptn"]),
     ("glimmer-declared2", ["glimmer.ptn", "dflash2.ptn"]),
+    # A variant that names its draft fetches that one, whatever else sits next to the export.
+    ("glimmer-pick2", ["glimmer.ptn", "dflash2.ptn"]),
 ])
 def test_pull_fetches_only_the_draft_serve_uses(hub, dflash_catalog, variant, fetched):
     files(hub, *(f"{variant}/{name}" for name in ("glimmer.ptn", "dflash.ptn", "dflash2.ptn")))
@@ -1584,3 +1596,136 @@ def test_the_rocm_build_pulls_the_native_export_of_glimmer(monkeypatch):
     # The CUDA wheel keeps its .pte default.
     monkeypatch.setattr(download, "installed_backend", lambda: "cuda")
     assert download._model_source("glimmer").directory.endswith("-cuda")
+
+
+@pytest.mark.parametrize(("variant", "draft"), [
+    ("muse-glimmer-k-quant-17G-128K-native", "dflash.ptn"),
+    ("muse-glimmer-k-quant-17G-128K-native-dflash2", "dflash2.ptn"),
+])
+def test_each_native_variant_serves_with_its_own_draft(hub, monkeypatch, variant, draft):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    # The bundled entry's files and digests, with the placeholder revision swapped for a pin.
+    source = download._model_source("glimmer", variant)
+    folder = source.directory
+    names = [f"{folder}/{name}" for name in ("muse-glimmer-k-quant-17G-128K-native.ptn", "dflash.ptn", "dflash2.ptn")]
+    files(hub, *names)
+    monkeypatch.setattr(download, "_sha256", lambda path: dict(zip(names, [
+        "1b8a8afe0849d99bc2e04dc91f52ac0b004163d7602d6b9ed4c1c25230e97836",
+        "388d08cd2e0cb0784e5c16db9bf5e3d651f42c01417f3922e728ac1b53bf36b2",
+        "b48a7b37c032d1c4f839afeaa10ea4cbe3853209ddcc9e93e51e502e0b765304",
+    ]))[str(path.relative_to(hub.snapshot))])
+    # Both drafts end up in the shared folder: the other variant was pulled before.
+    other = names[2] if draft == "dflash.ptn" else names[1]
+    (hub.snapshot / other).parent.mkdir(parents=True, exist_ok=True)
+    (hub.snapshot / other).write_bytes(b"other draft")
+    assert main(["pull", "glimmer", "--variant", variant]) == 0
+    assert [item.args[1] for item in hub.fetch.call_args_list] == [names[0], f"{folder}/{draft}"]
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    settings = serve.call_args.args[1]
+    assert settings.dflash and settings.dflash_n_draft == 7
+    assert settings.dflash_draft == str(hub.snapshot / folder / draft)
+
+
+def test_the_plain_native_variant_serves_without_a_draft(hub, monkeypatch, capsys):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    variant = "muse-glimmer-k-quant-17G-128K-native-plain"
+    folder = download._model_source("glimmer", variant).directory
+    base = f"{folder}/muse-glimmer-k-quant-17G-128K-native.ptn"
+    files(hub, base, f"{folder}/dflash.ptn", f"{folder}/dflash2.ptn")
+    monkeypatch.setattr(download, "_sha256", lambda path: "1b8a8afe0849d99bc2e04dc91f52ac0b004163d7602d6b9ed4c1c25230e97836")
+    # Drafts from the other variants may already sit in the shared folder.
+    for draft in ("dflash.ptn", "dflash2.ptn"):
+        (hub.snapshot / folder).mkdir(parents=True, exist_ok=True)
+        (hub.snapshot / folder / draft).write_bytes(b"draft")
+    assert main(["pull", "glimmer", "--variant", variant]) == 0
+    assert [item.args[1] for item in hub.fetch.call_args_list] == [base]
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    settings = serve.call_args.args[1]
+    assert not settings.dflash and settings.dflash_draft is None
+    # It is an option, not the default: the default keeps its draft.
+    capsys.readouterr()
+    assert main(["pull", "--list"]) == 0
+    listing = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert any(line.startswith(variant) and "[recommended]" not in line for line in listing)
+    assert any(line.startswith("muse-glimmer-k-quant-17G-128K-native [recommended]") for line in listing)
+
+
+@pytest.fixture
+def shared_base(cached_export, tmp_path, monkeypatch):
+    """Three native variants sharing one base .ptn in one Hub snapshot: DFlash, DFlash2 and plain."""
+    path = tmp_path / "shared.yaml"
+    path.write_text(f"""
+local:
+  backends:
+    native:
+      platform: linux-x86_64
+      default_variant: default
+      variants:
+        default: {{repo_id: owner/repo, revision: {"a" * 40}, directory: native, files: [base.ptn, dflash.ptn], dflash: true, dflash_draft: dflash.ptn}}
+        dflash2: {{repo_id: owner/repo, revision: {"a" * 40}, directory: native, files: [base.ptn, dflash2.ptn], dflash: true, dflash_draft: dflash2.ptn}}
+        plain: {{repo_id: owner/repo, revision: {"a" * 40}, directory: native, files: [base.ptn]}}
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    monkeypatch.setattr(download, "snapshot_download", lambda *args, **kwargs: str(cached_export.snapshot))
+
+    def add(*names):
+        return {name: cached_export.add(f"native/{name}", name.split(".")[0]) for name in names}
+
+    def select(*names):
+        model = cached_export.snapshot / "native/base.ptn"
+        cached_export.state.write_text(download.PulledModel(path=model, files=list(names)).model_dump_json())
+
+    def present():
+        return {name for name in ("base.ptn", "dflash.ptn", "dflash2.ptn") if (cached_export.snapshot / "native" / name).exists()}
+
+    return SimpleNamespace(add=add, select=select, present=present, state=cached_export.state)
+
+
+# Each step removes one variant by name (or the selection, None), then lists the files left and whether the
+# selection stays. A plain variant shares only the base, so it keeps nothing on its own.
+@pytest.mark.parametrize(("downloaded", "selection", "steps"), [
+    # All three downloaded, DFlash selected: the base stays while any download or the selection uses it.
+    (["base.ptn", "dflash.ptn", "dflash2.ptn"], ["base.ptn", "dflash.ptn"], [
+        ("plain", {"base.ptn", "dflash.ptn", "dflash2.ptn"}, True),
+        ("dflash2", {"base.ptn", "dflash.ptn"}, True),
+        ("default", set(), False),
+        ("plain", set(), False),
+    ]),
+    # Only DFlash downloaded and selected: the never-pulled DFlash2 is not downloaded, plain shares the base.
+    (["base.ptn", "dflash.ptn"], ["base.ptn", "dflash.ptn"], [
+        ("dflash2", {"base.ptn", "dflash.ptn"}, True),
+        ("plain", {"base.ptn", "dflash.ptn"}, True),
+        (None, set(), False),
+    ]),
+    # No selection: DFlash2's download keeps the base when DFlash goes, and then goes last.
+    (["base.ptn", "dflash.ptn", "dflash2.ptn"], None, [
+        ("default", {"base.ptn", "dflash2.ptn"}, False),
+        ("dflash2", set(), False),
+    ]),
+    # Plain selected among all three: removing the selection keeps the base the drafts' downloads use.
+    (["base.ptn", "dflash.ptn", "dflash2.ptn"], ["base.ptn"], [
+        (None, {"base.ptn", "dflash.ptn", "dflash2.ptn"}, False),
+        ("default", {"base.ptn", "dflash2.ptn"}, False),
+        ("dflash2", set(), False),
+    ]),
+], ids=["all three, dflash selected", "dflash only", "no selection", "plain selected"])
+def test_removing_a_variant_keeps_files_other_downloads_and_the_selection_use(shared_base, capsys, downloaded, selection, steps):
+    shared_base.add(*downloaded)
+    if selection is not None:
+        shared_base.select(*selection)
+    for variant, left, selected in steps:
+        args = ["pull", "--remove"] if variant is None else ["pull", "local", "--variant", variant, "--remove"]
+        assert main(args) == 0, capsys.readouterr()
+        assert shared_base.present() == left, (variant, capsys.readouterr().out)
+        assert shared_base.state.exists() is selected, variant

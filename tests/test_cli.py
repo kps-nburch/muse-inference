@@ -276,6 +276,25 @@ def test_requested_serving_settings_start_own_script_server(tmp_path, monkeypatc
     assert start.call_args.args[0] == model
 
 
+@pytest.mark.parametrize(("files", "draft"), [(["model.ptn", "dflash.ptn"], None), (["model.ptn", "dflash2.ptn"], "dflash2.ptn")])
+def test_a_selection_with_a_draft_starts_its_own_script_server(tmp_path, monkeypatch, files, draft):
+    # The selection's draft is not advertised either, so a script serving it starts its own server.
+    from muse_inference import download, launch
+
+    model = tmp_path / "model.ptn"
+    for name in files:
+        (tmp_path / name).touch()
+    script = tmp_path / "run.py"
+    script.touch()
+    pulled = download.PulledModel(path=model, files=files, dflash=True, dflash_draft=draft)
+    monkeypatch.setattr(download, "default_model", lambda: pulled)
+    monkeypatch.setattr(launch, "reusable_server", Mock(side_effect=AssertionError("cannot be verified")))
+    start = Mock(return_value=0)
+    monkeypatch.setattr(launch, "launch_script", start)
+    assert main(["serve", str(script)]) == 0
+    assert start.call_args.args[0] == model
+
+
 def test_invalid_tokenizer_flag_explains_directory_requirement(tmp_path, capsys):
     with pytest.raises(SystemExit) as error:
         main(["serve", "--tokenizer", str(tmp_path)])
