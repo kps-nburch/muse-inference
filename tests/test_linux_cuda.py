@@ -71,6 +71,75 @@ def test_ldd_missing_symbol_version_is_an_error_at_exit_zero(monkeypatch, stream
         dependencies(Path("worker"))
 
 
+def test_rocm_runtime_library_names_follow_the_release_line():
+    names = runpy.run_path(str(ROOT / "packaging/linux.py"))["rocm_runtime_libraries"]
+    assert names("6.4") == {"libamdhip64.so.6", "libhipblas.so.2", "librocblas.so.4"}
+    assert names("7.0") == names("10.0") == {"libamdhip64.so.7", "libhipblas.so.3", "librocblas.so.5"}
+
+
+def fake_elf(monkeypatch, needed, ldd, stderr=""):
+    dynamic = "".join(f" 0x0000000000000001 (NEEDED)             Shared library: [{name}]\n" for name in needed)
+    monkeypatch.setattr(subprocess, "check_output", lambda argv, **kwargs: dynamic)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(["ldd"], 0, stdout=ldd, stderr=stderr))
+
+
+def test_rocm_runtime_stays_unbundled_only_when_allowed(monkeypatch):
+    stdout = "\tlibamdhip64.so.7 => not found\n\tlibz.so.1 => /native/libz.so.1 (0x00007f0000000000)\n"
+    fake_elf(monkeypatch, ["libamdhip64.so.7", "libz.so.1"], stdout)
+    linux = runpy.run_path(str(ROOT / "packaging/linux.py"))
+    with pytest.raises(ValueError, match="Unresolved native dependency: libamdhip64.so.7"):
+        linux["dependencies"](Path("worker"), isolated=True)
+    allowed = linux["rocm_runtime_libraries"]("10.0")
+    assert linux["dependencies"](Path("worker"), isolated=True, system=allowed) == {"libz.so.1": Path("/native/libz.so.1")}
+
+
+def test_only_cuda_wheels_may_load_the_nvidia_driver_from_the_system(monkeypatch):
+    # An AMD-only host has no libcuda, so a ROCm wheel that needs it would not load there.
+    fake_elf(monkeypatch, ["libcuda.so.1"], "\tlibcuda.so.1 => not found\n")
+    linux = runpy.run_path(str(ROOT / "packaging/linux.py"))
+    check = runpy.run_path(str(ROOT / "packaging/check_wheel.py"))["linux_runtime"]
+    cuda = check({"backend": "cuda", "cuda_version": "13.2"}, None, linux)
+    rocm = check({"backend": "rocm", "rocm_version": "10.0", "gpu_targets": "gfx942"}, "rocm10.0", linux)
+    assert linux["dependencies"](Path("worker"), isolated=True, system=cuda) == {}
+    with pytest.raises(ValueError, match="Unresolved native dependency: libcuda.so.1"):
+        linux["dependencies"](Path("worker"), isolated=True, system=rocm)
+
+
+# On a host with ROCm in the loader cache, ldd also lists the ROCm runtime's own dependencies.
+ROCM_CLOSURE = """\tlibamdhip64.so.7 => /opt/rocm/lib/libamdhip64.so.7 (0x00007f0000000000)
+\tlibhsa-runtime64.so.1 => /opt/rocm/lib/libhsa-runtime64.so.1 (0x00007f0000000000)
+\tlibamd_comgr.so.3 => /opt/rocm/lib/libamd_comgr.so.3 (0x00007f0000000000)
+\tlibhipblaslt.so.1 => /opt/rocm/lib/libhipblaslt.so.1 (0x00007f0000000000)
+\tlibdrm_amdgpu.so.1 => /lib64/libdrm_amdgpu.so.1 (0x00007f0000000000)
+\tlibggml-base.so.1 => /native/libggml-base.so.1 (0x00007f0000000000)
+"""
+
+
+def test_a_resolved_rocm_runtime_does_not_count_as_the_wheels_own(monkeypatch):
+    fake_elf(monkeypatch, ["libamdhip64.so.7", "libggml-base.so.1", "libc.so.6"], ROCM_CLOSURE)
+    linux = runpy.run_path(str(ROOT / "packaging/linux.py"))
+    allowed = linux["rocm_runtime_libraries"]("10.0")
+    assert linux["dependencies"](Path("/native/libggml-hip.so"), isolated=True, system=allowed) == {
+        "libggml-base.so.1": Path("/native/libggml-base.so.1"),
+    }
+
+
+@pytest.mark.parametrize(("requirer", "raises"), [("/opt/rocm/lib/libhsa-runtime64.so.1", False), ("/native/libggml-hip.so", True)])
+def test_symbol_versions_are_checked_for_the_wheels_own_files(monkeypatch, requirer, raises):
+    stderr = f"/native/libggml-hip.so: /lib64/libstdc++.so.6: version `GLIBCXX_3.4.32' not found (required by {requirer})\n"
+    fake_elf(monkeypatch, ["libamdhip64.so.7"], ROCM_CLOSURE, stderr)
+    linux = runpy.run_path(str(ROOT / "packaging/linux.py"))
+
+    def check():
+        return linux["dependencies"](Path("/native/libggml-hip.so"), isolated=True, system=linux["rocm_runtime_libraries"]("10.0"))
+
+    if raises:
+        with pytest.raises(ValueError, match="GLIBCXX_3.4.32"):
+            check()
+    else:
+        assert check() == {}
+
+
 @pytest.mark.skipif(platform.system() != "Linux", reason="ELF test")
 @pytest.mark.parametrize("isa", [2, 4])
 def test_native_payload_enforces_x86_64_v2_baseline(tmp_path, isa):
@@ -147,3 +216,104 @@ def test_relocated_worker_finds_its_bundled_library(tmp_path, monkeypatch):
     (relocated / "libfixture.so").unlink()
     with pytest.raises(ValueError, match="Unresolved native dependency"):
         linux["check_elf"](relocated / "worker", bundled=True)
+
+
+def test_a_bundled_provider_too_old_for_a_system_library_is_an_error(monkeypatch):
+    # The loader gives the system library our bundled copy, so its missing version fails the load.
+    stderr = ("/native/libggml-hip.so: /native/libstdc++.so.6: version `GLIBCXX_3.4.32' not found "
+              "(required by /opt/rocm/lib/libamdhip64.so.7)\n")
+    fake_elf(monkeypatch, ["libamdhip64.so.7"], ROCM_CLOSURE, stderr)
+    linux = runpy.run_path(str(ROOT / "packaging/linux.py"))
+    with pytest.raises(ValueError, match="GLIBCXX_3.4.32"):
+        linux["dependencies"](Path("/native/libggml-hip.so"), isolated=True, system=linux["rocm_runtime_libraries"]("10.0"))
+
+
+def test_readelf_runs_in_the_c_locale(monkeypatch):
+    calls = []
+
+    def fake(argv, **kwargs):
+        calls.append((argv[0], kwargs.get("env", {}).get("LC_ALL")))
+        return " 0x0000000000000001 (NEEDED)             Shared library: [libz.so.1]\n" if "-d" in argv else "GLIBCXX_3.4.30"
+
+    monkeypatch.setattr(subprocess, "check_output", fake)
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    linux = runpy.run_path(str(ROOT / "packaging/linux.py"))
+    assert linux["needed"](Path("/native/worker")) == ["libz.so.1"]
+    linux["provides_cxx_runtime"](Path("/native/libstdc++.so.6"))
+    assert calls == [("readelf", "C"), ("readelf", "C")]
+
+
+def test_system_runtime_libraries_must_not_ship_in_the_wheel(tmp_path):
+    check = runpy.run_path(str(ROOT / "packaging/check_wheel.py"))["check_unbundled"]
+    allowed = runpy.run_path(str(ROOT / "packaging/linux.py"))["rocm_runtime_libraries"]("10.0")
+    (tmp_path / "libggml-base.so.1").write_bytes(b"")
+    check(tmp_path, allowed)
+    (tmp_path / "libamdhip64.so.7").write_bytes(b"")
+    with pytest.raises(ValueError, match="must not ship in the wheel: libamdhip64.so.7"):
+        check(tmp_path, allowed)
+
+
+@pytest.mark.parametrize("name", ["libhsa-runtime64.so.1", "libamd_comgr.so.3", "libhipblaslt.so.1", "librocm_smi64.so.1",
+                                  "librocsolver.so.0", "libMIOpen.so.1", "libamdhip64.so.6"])
+def test_no_rocm_runtime_library_ships_in_the_wheel(tmp_path, name):
+    # The list names what the worker links today; whatever else of ROCm a payload pulls in stays out too.
+    check = runpy.run_path(str(ROOT / "packaging/check_wheel.py"))["check_unbundled"]
+    allowed = runpy.run_path(str(ROOT / "packaging/linux.py"))["rocm_runtime_libraries"]("10.0")
+    for module in ("libggml-hip.so", "libggml-base.so.1", "libggml-cpu-x64.so", "libzip.so.5"):
+        (tmp_path / module).write_bytes(b"")
+    check(tmp_path, allowed)
+    (tmp_path / name).write_bytes(b"")
+    with pytest.raises(ValueError, match=f"must not ship in the wheel: {name}"):
+        check(tmp_path, allowed)
+
+
+def fixture_wheel(tmp_path, provenance, *, local=None, libraries=None):
+    """A Linux wheel that check_wheel accepts, with a real $ORIGIN worker; libraries maps a file name
+    in _native/ to its gcc arguments, which the worker does not link."""
+    import json
+    import tomllib
+    import zipfile
+
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    full_version = f"{version}+{local}" if local else version
+    tag = "py3-none-manylinux_2_34_x86_64"
+    build = tmp_path / "fixture-build"
+    build.mkdir()
+    (build / "main.c").write_text("int main(void) { return 0; }\n")
+    (build / "library.c").write_text("int answer(void) { return 42; }\n")
+    subprocess.run(["gcc", str(build / "main.c"), "-Wl,-rpath,$ORIGIN", "-o", str(build / "muse_glimmer_batching_worker")], check=True)
+    for name, args in (libraries or {}).items():
+        subprocess.run(["gcc", "-shared", "-fPIC", str(build / "library.c"), *args, "-o", str(build / name)], check=True)
+    wheel = tmp_path / f"muse_inference-{full_version}-{tag}.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name in ("muse_glimmer_batching_worker", *(libraries or {})):
+            info = zipfile.ZipInfo(f"muse_inference/_native/{name}")
+            info.external_attr = 0o755 << 16
+            archive.writestr(info, (build / name).read_bytes())
+        resources = ["_native/THIRD_PARTY_NOTICES", "_vendor/LICENSE", "_vendor/glimmer/serve_batching.py",
+                     "_vendor/llm_server/server.py", "default_config.toml", "models.yaml"]
+        resources += [f"tokenizers/{model}/{asset}" for model in ("glimmer_1_0", "glimmer_1_5")
+                      for asset in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja")]
+        for name in resources:
+            archive.writestr(f"muse_inference/{name}", "fixture\n")
+        archive.writestr("muse_inference/_vendor/provenance.json", json.dumps({"revision": "c" * 40, **provenance}))
+        info = f"muse_inference-{full_version}.dist-info"
+        archive.writestr(f"{info}/WHEEL", f"Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: {tag}\n")
+        archive.writestr(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: muse-inference\nVersion: {full_version}\n")
+    return wheel
+
+
+@pytest.mark.skipif(platform.system() != "Linux", reason="ELF test")
+def test_the_wheel_check_covers_libraries_the_worker_does_not_link(tmp_path):
+    # Modules that the worker loads at run time are not among its ELF dependencies: the check
+    # must still inspect every library the wheel ships.
+    for tool in ("gcc", "readelf", "ldd"):
+        if not shutil.which(tool):
+            pytest.skip(f"{tool} required for native packaging test")
+    check = runpy.run_path(str(ROOT / "packaging/check_wheel.py"))["check_wheel"]
+    cuda = {"backend": "cuda", "cuda_version": "13.2"}
+    (tmp_path / "good").mkdir()
+    check(fixture_wheel(tmp_path / "good", cuda, libraries={"libmodule.so": ["-Wl,-rpath,$ORIGIN"]}))
+    (tmp_path / "bad").mkdir()
+    with pytest.raises(ValueError, match=r"must use only \$ORIGIN: .*libmodule.so"):
+        check(fixture_wheel(tmp_path / "bad", cuda, libraries={"libmodule.so": ["-Wl,-rpath,/opt/build/lib"]}))
