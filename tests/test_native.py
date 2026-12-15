@@ -13,6 +13,20 @@ def flag(options, name):
     return options[options.index(name) + 1]
 
 
+def parsed_by_the_launcher(options):
+    """The packaged launcher's own parse of what serve passes it."""
+    import sys
+    from importlib.util import find_spec
+
+    if find_spec("muse_inference._vendor") is None:
+        pytest.skip("Unstaged source checkout: needs the staged serving launcher")
+    from muse_inference._vendor.glimmer import serve_batching
+
+    options = list(options)
+    options[options.index("--worker-bin") + 1] = sys.executable
+    return serve_batching._parse_args(options)
+
+
 def test_resolves_a_ptn_file_or_a_directory_holding_one(tmp_path):
     model = tmp_path / "glimmer.ptn"
     model.write_bytes(b"ptn")
@@ -174,6 +188,35 @@ def test_capability_reads_the_packaged_launcher_help(monkeypatch):
         assert glimmer.native_dflash_supported() is False
     finally:
         glimmer.launcher_help.cache_clear()
+
+
+@pytest.mark.parametrize("stats", [False, True])
+def test_dflash_stats_reach_the_launcher_only_when_asked(ptn_with_draft, monkeypatch, stats):
+    (ptn_with_draft.parent / "dflash.ptn").write_bytes(b"draft")
+    settings = load_settings({"dflash": True, "native_device": "gpu", "native_dflash_stats": stats})
+    options = glimmer.server_options(ptn_with_draft, settings)
+    assert ("--dflash-stats" in options) is stats
+    assert parsed_by_the_launcher(options).dflash_stats is stats
+
+
+def test_dflash_stats_need_dflash_to_be_on(ptn_with_draft):
+    (ptn_with_draft.parent / "dflash.ptn").write_bytes(b"draft")
+    for values in ({"dflash": False}, {"dflash": True, "native_device": "cpu"}):
+        options = glimmer.server_options(ptn_with_draft, load_settings({**values, "native_dflash_stats": True}))
+        # The launcher refuses --dflash-stats without --dflash.
+        assert "--dflash-stats" not in options and "--dflash" not in options
+        parsed_by_the_launcher(options)
+
+
+def test_serve_takes_the_dflash_stats_flag(tmp_path, monkeypatch):
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve", "--model", str(model), "--native-dflash-stats"]) == 0
+    assert serve.call_args.args[1].native_dflash_stats is True
+    assert main(["serve", "--model", str(model)]) == 0
+    assert serve.call_args.args[1].native_dflash_stats is False
 
 
 def test_drafts_are_not_models(tmp_path):

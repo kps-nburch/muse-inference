@@ -142,6 +142,8 @@ def native_dflash_options(model: Path, settings: Settings, device: str) -> list[
     options = ["--dflash", "--dflash-n-draft", str(settings.dflash_n_draft), "--dflash-draft", str(draft)]
     if device == "cpu":
         options.append("--dflash-on-cpu")
+    if settings.native_dflash_stats:
+        options.append("--dflash-stats")
     return options
 
 

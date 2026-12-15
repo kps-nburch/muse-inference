@@ -245,6 +245,7 @@ def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_pat
         (["--native-device", "cpu"], None),
         (["--native-dflash-on-cpu"], None),
         (["--dflash-draft", "/missing/dflash2.ptn"], None),
+        (["--native-dflash-stats"], None),
         ([], 'kv_storage = "q4_gs32_zpf16"\n'),
         ([], "[backends.metal]\nhelion_attention = false\n[backends.cuda]\nhelion_attention = false\n"),
     ],
