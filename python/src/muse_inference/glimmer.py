@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from ._pte import has_vision_encoder
+from .catalog import DFLASH_DRAFTS
 from .config import Settings
 from .resources import installed_backend, native_dir, resource_path
 
@@ -50,12 +51,17 @@ def gpu_available() -> bool:
     return nvidia or amd
 
 
-def native_options(settings: Settings) -> list[str]:
-    device = settings.native_device
-    if device == "auto":
-        device = "gpu" if gpu_available() else "cpu"
-        if device == "cpu" and (NVIDIA_DRIVER.is_file() or AMD_DRIVER.exists()):
-            print("The visible-device settings hide every GPU; serving on the CPU.", file=sys.stderr)
+def native_device(settings: Settings) -> str:
+    if settings.native_device != "auto":
+        return settings.native_device
+    if gpu_available():
+        return "gpu"
+    if NVIDIA_DRIVER.is_file() or AMD_DRIVER.exists():
+        print("The visible-device settings hide every GPU; serving on the CPU.", file=sys.stderr)
+    return "cpu"
+
+
+def native_options(settings: Settings, device: str) -> list[str]:
     # The launcher picks the KV cache type per device: F16 on a GPU, F32 on the CPU.
     return ["--native-device", device]
 
@@ -73,6 +79,21 @@ def _uncolored():
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
+
+
+def dflash_draft(model: Path, settings: Settings) -> Path | None:
+    if settings.dflash_draft:
+        draft = Path(settings.dflash_draft).expanduser()
+        if draft.suffix != ".ptn":
+            raise ValueError(f"A DFlash draft is a .ptn package: {draft}")
+        if not draft.is_file():
+            raise ValueError(f"DFlash draft not found: {draft}")
+        return draft
+    for name in DFLASH_DRAFTS:
+        draft = model.with_name(name)
+        if draft.is_file():
+            return draft
+    return None
 
 
 @functools.cache
@@ -99,6 +120,31 @@ def native_serving_supported() -> bool:
         return False
     choices = re.search(r"--backend \{([^}]*)\}", launcher_help())
     return choices is not None and "native" in choices[1].split(",")
+
+
+def native_dflash_supported() -> bool:
+    """Whether the packaged worker serves .ptn models and its launcher takes a .ptn draft."""
+    return native_serving_supported() and "--dflash-draft" in launcher_help()
+
+
+def native_dflash_options(model: Path, settings: Settings, device: str) -> list[str]:
+    if not settings.dflash:
+        return []
+    draft = dflash_draft(model, settings)
+    reason = None
+    if draft is None:
+        reason = f"DFlash needs {' or '.join(DFLASH_DRAFTS)} next to {model.name}, or --dflash-draft"
+    elif device == "cpu" and not settings.native_dflash_on_cpu:
+        reason = "DFlash is off on the CPU, where it can be slower; --native-dflash-on-cpu enables it"
+    elif not native_dflash_supported():
+        reason = "This installation cannot run DFlash with .ptn models"
+    if reason is not None:
+        print(f"{reason}; serving without it.", file=sys.stderr)
+        return []
+    options = ["--dflash", "--dflash-n-draft", str(settings.dflash_n_draft), "--dflash-draft", str(draft)]
+    if device == "cpu":
+        options.append("--dflash-on-cpu")
+    return options
 
 
 def server_options(model: Path, settings: Settings) -> list[str]:
@@ -138,10 +184,12 @@ def server_options(model: Path, settings: Settings) -> list[str]:
     if settings.prefix_cache_entries > 0 and settings.prefix_checkpoint_prompt_end == "every":
         options.extend(["--prefix-checkpoint-prompt-end", "every"])
     if native:
-        # The .ptn holds every weight; DFlash and image input are not supported for .ptn yet.
-        if settings.dflash:
-            print("DFlash is not available for .ptn models yet; serving without it.", file=sys.stderr)
-        return options + native_options(settings)
+        # The .ptn holds every weight; a DFlash draft is its own package; images are not supported yet.
+        device = native_device(settings)
+        return options + native_options(settings, device) + native_dflash_options(model, settings, device)
+    if settings.dflash_draft:
+        # Refused whether DFlash is on or off, so the same flags behave alike on every platform.
+        raise ValueError("--dflash-draft is for .ptn models; a .pte carries its own DFlash program.")
     if platform.system() == "Linux":
         data = model.with_name("aoti_cuda_blob.ptd")
         if not data.is_file():

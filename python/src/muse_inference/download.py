@@ -18,7 +18,7 @@ from huggingface_hub.errors import (
 from platformdirs import user_data_path
 from pydantic import model_validator
 
-from .catalog import MODEL_SUFFIXES, ModelExport, ModelSource, is_model, load_catalog
+from .catalog import DFLASH_DRAFTS, MODEL_SUFFIXES, ModelExport, ModelSource, is_model, load_catalog
 from .resources import served_model_suffix
 from .terminal import print_path
 
@@ -114,7 +114,7 @@ def _local_export(source: ModelSource) -> tuple[Path, list[Path]] | None:
             filename = _select_model(names, source.directory)
         except ValueError:
             return None
-        required = [snapshot / name for name in _export_files(filename, names)]
+        required = [snapshot / name for name in _export_files(filename, names, dflash=source.dflash)]
     else:
         names = {str(PurePosixPath(source.directory) / name): None for name in source.files}
         filename = _select_model(names, source.directory)
@@ -203,8 +203,9 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
         model, paths = local
     elif selected is not None:
         model = selected.path
-        # Older selections only recorded the PTE, with these two possible sidecars.
-        names = selected.files or [model.name, "pos_embed.bin", "aoti_cuda_blob.ptd"]
+        # A selection without a file list knows only its model: remove a .pte's own
+        # sidecars with it, never a draft that may have been cached separately.
+        names = selected.files or [model.name, *(COMPANIONS if model.suffix == ".pte" else ())]
         paths = [model.with_name(name) for name in names]
     else:
         print("No model selected. Nothing to remove.")
@@ -269,10 +270,20 @@ def _delete_export(model: Path, paths: set[Path]) -> None:
         print("Shared data still used by other downloads was kept.")
 
 
-def _export_files(model: str, files: dict[str, int | None]) -> list[str]:
-    # These are a .pte's companions; a .ptn package is complete without them.
-    names = ("pos_embed.bin", "aoti_cuda_blob.ptd") if PurePosixPath(model).suffix == ".pte" else ()
-    companions = [str(PurePosixPath(model).with_name(name)) for name in names]
+COMPANIONS = ("pos_embed.bin", "aoti_cuda_blob.ptd")
+
+
+def _export_files(model: str, files: dict[str, int | None], *, dflash: bool = False) -> list[str]:
+    # Companions follow the model's format: a .pte's sidecars, or a .ptn's draft.
+    suffix = PurePosixPath(model).suffix
+    companions = [str(PurePosixPath(model).with_name(name)) for name in COMPANIONS] if suffix == ".pte" else []
+    if dflash and suffix == ".ptn":
+        # Serve uses one draft, preferring DFlash over DFlash2.
+        for name in DFLASH_DRAFTS:
+            draft = str(PurePosixPath(model).with_name(name))
+            if draft in files:
+                companions.append(draft)
+                break
     return [model, *[name for name in companions if name in files]]
 
 
@@ -323,10 +334,12 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
         info = HfApi().model_info(repo_id, revision=source.revision, files_metadata=True)
         files = {file.rfilename: file.size for file in info.siblings}
         filename = _select_model(files, source.directory)
-        required = _export_files(filename, files)
+        required = _export_files(filename, files, dflash=source.dflash)
         if source.files is not None:
             declared = [str(PurePosixPath(source.directory) / name) for name in source.files]
-            if not set(required).issubset(declared) or any(name not in files for name in declared):
+            # The declared list names the draft to fetch, if any; other drafts next to it are ignored.
+            undeclared = {name for name in set(required) - set(declared) if PurePosixPath(name).name not in DFLASH_DRAFTS}
+            if undeclared or any(name not in files for name in declared):
                 raise ValueError(f"Model catalog files do not match export {source.directory!r}.")
             required = [filename, *[name for name in declared if name != filename]]
 
@@ -358,11 +371,12 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
             raise
         raise ValueError(f"Could not download {version}: {error.__cause__}") from error
 
-    _save_default(model, source)
+    # Record exactly what was fetched, so removal and serve use those files and no neighbors.
+    _save_default(model, source, [PurePosixPath(name).name for name in required])
     return model
 
 
-def _save_default(model: Path, source: ModelSource) -> None:
+def _save_default(model: Path, source: ModelSource, files: list[str] | None = None) -> None:
     # Keep the snapshot path: resolving its symlink would lose neighboring files.
     destination = default_model_file()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -370,7 +384,10 @@ def _save_default(model: Path, source: ModelSource) -> None:
     temporary = Path(file.name)
     try:
         with file:
-            selected = PulledModel(path=model.absolute(), **source.model_dump(include=set(ModelExport.model_fields)))
+            export = source.model_dump(include=set(ModelExport.model_fields))
+            if files is not None:
+                export["files"] = files
+            selected = PulledModel(path=model.absolute(), **export)
             file.write(selected.model_dump_json(exclude_none=True) + "\n")
         temporary.replace(destination)
     finally:
