@@ -463,7 +463,9 @@ def test_verify_draft_assets_before_publication(release, monkeypatch, existing_d
         if "--notes-file" in args:
             notes = Path(args[args.index("--notes-file") + 1]).read_text()
             assert "darwin-arm64" in notes and "linux-x86_64-cuda-13_2" in notes
-            assert "pip install ./muse_inference-*.whl" in notes and "pypi" not in notes.lower()
+            assert "https://github.com/owner/repo/blob/v1.2.0.dev1/README.md#quickstart" in notes
+            assert "pip install" not in notes and "pypi" not in notes.lower()
+            assert "`SHA256SUMS`" in notes
         if args[:3] == ("gh", "release", "download"):
             dest = Path(args[-1])
             for path in [*candidate.glob("*.whl"), candidate / "SHA256SUMS"]:
@@ -584,20 +586,36 @@ def test_local_versions_must_be_canonical(release, local):
         module.plan()
 
 
-@pytest.mark.parametrize("quickstart", [["muse-inference serve --model /path/to/model.ptn"], None])
-def test_a_platform_quickstart_is_shown_beside_the_shared_one(release, quickstart):
+def test_release_downloads_link_to_their_own_tagged_install_guides(release, monkeypatch):
+    module, _, _ = release
+    monkeypatch.setattr(module, "ROOT", ROOT)  # Render the actual platform rows, not the fixture's overrides.
+    version, tag = "2.3.0rc4", "v2.3.0rc4"
+    wheels = [
+        {"platform": name, "filename": f"muse_inference-{module.wheel_version(version, info)}-{info['wheel_tag']}.whl"}
+        for name, info in module.platforms().items()
+    ]
+    base = "https://github.com/example/fork"
+    notes = module.install_notes({"wheels": wheels}, "example/fork", tag)
+    for wheel in wheels:
+        row, = (line for line in notes.splitlines() if line.startswith(f"| `{wheel['platform']}`"))
+        assert f"({base}/releases/download/{tag}/{wheel['filename']})" in row
+        if wheel["platform"] == ROCM:
+            assert f"({base}/blob/{tag}/docs/rocm.md#install)" in row and "README.md#quickstart" not in row
+        else:
+            assert f"({base}/blob/{tag}/README.md#quickstart)" in row and "docs/rocm.md#install" not in row
+    assert "pip install" not in notes and "muse-inference pull" not in notes and "```sh" not in notes
+
+
+def test_a_platform_can_still_supply_quickstart_commands(release):
     module, artifacts, candidate = release
     module.record(add_github_only_row(module, artifacts), ROCM)
     path = module.ROOT / ".github/release-platforms.json"
     entries = json.loads(path.read_text())
-    if quickstart:
-        entries[ROCM]["quickstart"] = quickstart
+    entries[ROCM]["quickstart"] = ["muse-inference serve --model /path/to/model.ptn"]
     path.write_text(json.dumps(entries))
     module.collect(artifacts, candidate, False)
     notes = module.install_notes(module.load_bundle(candidate), "owner/repo", "v1.2.0.dev1")
-    assert "muse-inference pull glimmer_1_0" in notes
-    assert (f"For `{ROCM}`, run instead:" in notes) is bool(quickstart)
-    assert ("muse-inference serve --model /path/to/model.ptn" in notes) is bool(quickstart)
+    assert f"**`{ROCM}` quickstart:**\n\n```sh\nmuse-inference serve --model /path/to/model.ptn\n```" in notes
 
 
 @pytest.mark.parametrize("quickstart", [[], "serve", [""], [1]])
@@ -617,8 +635,12 @@ def test_release_notes_tell_local_version_users_to_upgrade_from_github(release, 
     if github_only:
         module.record(add_github_only_row(module, artifacts), ROCM)
     module.collect(artifacts, candidate, False)
-    note = module.github_only_note(module.load_bundle(candidate)["wheels"])
-    assert ("`pip install -U muse-inference` replaces them with the next PyPI release" in note) is github_only
+    notes = module.install_notes(module.load_bundle(candidate), "owner/repo", "v1.2.0.dev1")
+    if github_only:
+        assert "`+rocm10.0`" in notes and "install the matching wheel from a newer GitHub Release" in notes
+        assert "Upgrading by package name from PyPI can replace it with a newer PyPI build" in notes
+    else:
+        assert "PyPI" not in notes and "docs/rocm.md" not in notes
 
 
 def test_rocm_release_row_is_github_only_and_built_from_source():
@@ -626,9 +648,6 @@ def test_rocm_release_row_is_github_only_and_built_from_source():
 
     entry = json.loads((ROOT / ".github/release-platforms.json").read_text())["linux-x86_64-rocm-10_0"]
     assert entry["local_version"] == "rocm10.0" and entry["wheel_tag"] == "py3-none-manylinux_2_34_x86_64"
-    # The shared quickstart pulls the catalog default, a CUDA export the ROCm worker refuses.
-    assert any("serve --model" in line and ".ptn" in line for line in entry["quickstart"])
-    assert not any("pull" in line for line in entry["quickstart"])
     workflow = yaml.load((ROOT / ".github/workflows/rocm_wheel.yml").read_text(), Loader=yaml.BaseLoader)
     steps = workflow["jobs"]["build"]["steps"]
     build = next(s for s in steps if "python -m build --wheel" in s.get("run", ""))

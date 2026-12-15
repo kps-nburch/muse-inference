@@ -234,31 +234,33 @@ def github_only_note(wheels: list[dict]) -> str:
     if not any(platforms()[w["platform"]].get("local_version") for w in wheels):
         return ""
     return (
-        "\n\nWheels with a local version, such as `+rocm10.0`, are published here only. Install and "
-        "upgrade them from this page: `pip install -U muse-inference` replaces them with the next "
-        "PyPI release."
+        "\n\nWheels with a local version, such as `+rocm10.0`, are only on GitHub Releases. "
+        "To upgrade, install the matching wheel from a newer GitHub Release. "
+        "Upgrading by package name from PyPI can replace it with a newer PyPI build."
     )
 
 
 def install_notes(manifest: dict, repo: str, tag: str) -> str:
-    """How to install each wheel: the shared quickstart, any platform's own, and the downloads."""
+    """Link each download to the installation instructions for that platform and release."""
     rows, own = [], []
+    entries = platforms()
+    base = f"https://github.com/{repo}"
     for entry in manifest["wheels"]:
         name = entry["platform"]
-        info = platforms()[name]
-        url = f"https://github.com/{repo}/releases/download/{tag}/{entry['filename']}"
-        rows.append(f"| `{name}` — {info['description']} | {info['requirements']} | [Prebuilt wheel]({url}) |")
+        info = entries[name]
+        url = f"{base}/releases/download/{tag}/{entry['filename']}"
+        guide = "docs/rocm.md#install" if (info.get("local_version") or "").startswith("rocm") else "README.md#quickstart"
+        rows.append(f"| `{name}` — {info['description']} | {info['requirements']} | "
+                    f"[Prebuilt wheel]({url}) | [Install guide]({base}/blob/{tag}/{guide}) |")
         if info.get("quickstart"):
-            own.append(f"For `{name}`, run instead:\n\n```sh\n" + "\n".join(info["quickstart"]) + "\n```\n\n")
+            own.append(f"\n\n**`{name}` quickstart:**\n\n```sh\n" + "\n".join(info["quickstart"]) + "\n```")
     return (
-        "Download the one wheel matching your platform into an empty directory, then run:\n\n"
-        "```sh\npython -m pip install ./muse_inference-*.whl\n"
-        "muse-inference pull glimmer_1_0\nmuse-inference serve\n```\n\n"
-        + "".join(own)
-        + "### Prebuilt downloads\n\n"
-        "| Platform | Requirements | Download |\n| --- | --- | --- |\n"
+        "### Prebuilt downloads\n\n"
+        "Download the wheel for your platform and follow its install guide.\n\n"
+        "| Platform | Requirements | Download | Installation |\n| --- | --- | --- | --- |\n"
         + "\n".join(rows)
         + github_only_note(manifest["wheels"])
+        + "".join(own)
     )
 
 

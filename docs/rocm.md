@@ -4,28 +4,71 @@ The ROCm build is published on [GitHub Releases](https://github.com/meta-models/
 
 ## Install
 
-If you created the environment with `uv venv`, use `uv pip install --python .venv/bin/python` instead of `python -m pip install` in the commands below.
+You need the AMD driver and a local `.ptn` model; there is no ROCm model to `pull` from the bundled catalog yet. Download **one** `muse_inference` wheel with `+rocm10.0` in its name from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) into an empty folder and open a terminal there.
 
-Install the ROCm 10.0 runtime into the same Python environment, from AMD's package index only (these packages have no other dependencies). The device package, `rocm-sdk-device-<arch>`, carries the rocBLAS and hipBLASLt GPU kernels for one GPU architecture (about 1.6 GB for gfx942), so install the one for your GPU. For an MI300X or MI325X that is gfx942:
+If you already have a Python 3.11+ environment for Muse, activate it. Otherwise use **one** of these:
 
-```sh
-python -m pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ \
-  rocm-sdk-core==10.0.0 rocm-sdk-libraries==10.0.0 rocm-sdk-device-gfx942==10.0.0
-```
-
-For an MI350X or MI355X, use `rocm-sdk-device-gfx950==10.0.0` instead; for a Radeon RX 7900 XTX, `rocm-sdk-device-gfx1100==10.0.0`. To find your GPU's architecture, run the following and install a device package for each architecture it prints:
+**uv:**
 
 ```sh
-for f in /sys/class/kfd/kfd/topology/nodes/*/properties; do awk '$1 == "gfx_target_version" && $2 { printf "gfx%d%x%x\n", int($2 / 10000), int($2 / 100) % 100, $2 % 100 }' "$f" 2>/dev/null; done | sort -u
+uv venv --python 3.12 .venv
+source .venv/bin/activate
 ```
 
-Or use a system-wide ROCm 10.0 installation instead. Then download the `+rocm10.0` wheel from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) and install it into the same environment; pip fetches its Python dependencies from PyPI:
+**Conda:**
+
+```sh
+conda create -y -n muse-inference python=3.12 pip
+conda activate muse-inference
+```
+
+Run the rest of the commands from the download folder with that environment active.
+
+### 1. Install the ROCm 10.0 runtime
+
+**Already have system-wide ROCm 10.0?** Skip to [Install the Muse wheel](#2-install-the-muse-wheel).
+
+Otherwise, use [AMD's wheel index](https://stable.repo.amd.com/rocm/whl-next/) to download the **10.0.0** wheels for `rocm-sdk-core`, `rocm-sdk-libraries`, and `rocm-sdk-device-<arch>` into the same folder. Choose wheels compatible with x86-64 Linux. The device wheel contains the rocBLAS and hipBLASLt kernels (about 1.6 GB for gfx942). Get one per GPU architecture: `gfx942` for MI300X/MI325X, `gfx950` for MI350X/MI355X, or `gfx1100` for Radeon RX 7900 XTX. If unsure, list your architectures on the Linux host:
+
+```sh
+awk '$1 == "gfx_target_version" && $2 != 0 {
+  printf "gfx%d%x%x\n", int($2 / 10000), int($2 / 100) % 100, $2 % 100
+}' /sys/class/kfd/kfd/topology/nodes/*/properties | sort -u
+```
+
+Use your approved download method, including any required proxy, TLS certificates and credentials. Verify the files came from the AMD index and check any digests it provides. Keep the original filenames. The commands below install those local runtime wheels without resolving dependencies or searching indexes. Setting `--index-url` alone would leave configured extra indexes in play.
+
+**Activated uv environment:**
+
+```sh
+uv pip install --python "$VIRTUAL_ENV/bin/python" --no-index --no-deps \
+  ./rocm_sdk_core-*.whl ./rocm_sdk_libraries-*.whl ./rocm_sdk_device_*.whl
+```
+
+**Activated Conda environment:**
+
+```sh
+python -m pip install --no-index --no-deps \
+  ./rocm_sdk_core-*.whl ./rocm_sdk_libraries-*.whl ./rocm_sdk_device_*.whl
+```
+
+### 2. Install the Muse wheel
+
+Install the local GitHub wheel with the **same environment**. This step uses your normal package sources for its Python dependencies.
+
+**Activated uv environment:**
+
+```sh
+uv pip install --python "$VIRTUAL_ENV/bin/python" ./muse_inference-*+rocm10.0-*.whl
+```
+
+**Activated Conda environment:**
 
 ```sh
 python -m pip install ./muse_inference-*+rocm10.0-*.whl
 ```
 
-Upgrade the same way, from GitHub Releases: `python -m pip install -U muse-inference` would replace the ROCm build with the next PyPI wheel.
+To upgrade, download the newer `+rocm10.0` wheel from GitHub Releases into a fresh folder and repeat this step there. Do not upgrade `muse-inference` by name: PyPI does not publish the ROCm build.
 
 The ROCm build serves `.ptn` models, and the bundled catalog lists none yet, so serve a local `.ptn` export by its path; a DFlash draft (`dflash.ptn` or `dflash2.ptn`) next to it turns on speculative decoding:
 
