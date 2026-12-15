@@ -13,7 +13,7 @@ CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
 UNADVERTISED_SETTINGS = frozenset({
     "tokenizer", "kv_storage", "helion_attention", "device_optimized_linears", "native_device",
     "native_dflash_on_cpu", "dflash_draft", "native_dflash_stats", "native_dflash_max_verify_rows",
-    "native_cpu_threads", "native_kv_storage",
+    "native_cpu_threads", "native_kv_storage", "native_vision_ptn", "native_vision_manifest",
 })
 
 
@@ -28,7 +28,8 @@ def selection_needs_its_own_server() -> bool:
         return False
     if pulled is None or pulled.path.suffix != ".ptn":
         return False
-    return bool(pulled.dflash_draft) or any(name in DFLASH_DRAFTS for name in pulled.files or ())
+    drafts = bool(pulled.dflash_draft) or any(name in DFLASH_DRAFTS for name in pulled.files or ())
+    return drafts or pulled.vision is not None
 
 
 def tokenizer_folder(value: str) -> str:
@@ -170,6 +171,8 @@ by the client on each request.""",
         help="KV cache of .ptn models: fp16 is unquantized (F16 on a GPU); q4_1 packs the full-attention "
         f"layers in Q4_1 and needs a launcher that supports it (default: {default_value('native_kv_storage')})",
     )
+    command.add_argument("--native-vision-ptn", metavar="PATH", help="Vision package for image prompts to a .ptn model; needs --native-vision-manifest")
+    command.add_argument("--native-vision-manifest", metavar="PATH", help="Pair manifest of the vision package and the .ptn model")
     command.add_argument(
         "--native-dflash-on-cpu", action=argparse.BooleanOptionalAction, default=None,
         help=f"DFlash for .ptn models on the CPU, where it can be slower (default: {cpu_dflash_mode})",
@@ -276,11 +279,14 @@ def main(argv: list[str] | None = None) -> int:
                 from .catalog import DFLASH_DRAFTS
 
                 drafts = [name for name in pulled.files or () if name in DFLASH_DRAFTS]
-                draft = defaults.get("dflash_draft") or (drafts[0] if len(drafts) == 1 else None)
-                if draft:
-                    # The draft the variant names or the pull fetched sits next to its model;
-                    # a --dflash-draft still wins.
-                    defaults["dflash_draft"] = str(pulled.path.with_name(draft))
+                if not defaults.get("dflash_draft") and len(drafts) == 1:
+                    # Serve the draft the pull fetched, not another one beside it.
+                    defaults["dflash_draft"] = drafts[0]
+                # The variant's draft and vision files sit next to its model; explicit options still win.
+                for name, setting in (("dflash_draft", "dflash_draft"), ("vision", "native_vision_ptn"),
+                                      ("vision_manifest", "native_vision_manifest")):
+                    if defaults.get(name):
+                        defaults[setting] = str(pulled.path.with_name(defaults.pop(name)))
                 settings = load_settings(values, model_defaults=defaults)
         if model is None:
             raise ValueError("Run muse-inference pull glimmer_1_0 or pass --model /path/to/model.pte.")

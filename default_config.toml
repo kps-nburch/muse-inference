@@ -67,6 +67,11 @@ native_dflash_stats = false
 # dflash.ptn or dflash2.ptn next to the model. Setting it turns DFlash on.
 # dflash_draft = "/absolute/path/to/dflash.ptn"
 
+# Image prompts for a .ptn model: a vision package and the manifest that pairs it with the
+# model and tokenizer. serve checks the manifest's digests before starting the worker.
+# native_vision_ptn = "/absolute/path/to/vision.ptn"
+# native_vision_manifest = "/absolute/path/to/vision_manifest.json"
+
 # Default decoding mode for a local export. A pulled model supplies its own mode.
 [backends.metal]
 dflash = true

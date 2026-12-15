@@ -1755,3 +1755,57 @@ def test_removing_a_variant_keeps_files_other_downloads_and_the_selection_use(sh
         assert main(args) == 0, capsys.readouterr()
         assert shared_base.present() == left, (variant, capsys.readouterr().out)
         assert shared_base.state.exists() is selected, variant
+
+
+@pytest.fixture
+def vision_catalog(tmp_path, monkeypatch):
+    path = tmp_path / "vision-models.yaml"
+    path.write_text(f"""
+local:
+  backends:
+    native:
+      platform: linux-x86_64
+      default_variant: with-images
+      variants:
+        with-images:
+          repo_id: owner/ptn
+          revision: {"a" * 40}
+          directory: with-images
+          files: [encoder.ptn, glimmer.ptn, pair.json]
+          vision: encoder.ptn
+          vision_manifest: pair.json
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    return path
+
+
+def test_pull_fetches_the_vision_package_and_serve_uses_it(hub, vision_catalog, monkeypatch):
+    files(hub, "with-images/encoder.ptn", "with-images/glimmer.ptn", "with-images/pair.json")
+    assert main(["pull", "local"]) == 0
+    # The vision package is a .ptn too, but the catalog names it, so it is not taken for the model.
+    assert download.default_model().path == hub.snapshot / "with-images/glimmer.ptn"
+    assert sorted(item.args[1] for item in hub.fetch.call_args_list) == [
+        "with-images/encoder.ptn", "with-images/glimmer.ptn", "with-images/pair.json"]
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    settings = serve.call_args.args[1]
+    assert settings.native_vision_ptn == str(hub.snapshot / "with-images/encoder.ptn")
+    assert settings.native_vision_manifest == str(hub.snapshot / "with-images/pair.json")
+
+
+@pytest.mark.parametrize("variant", [
+    "{repo_id: o/r, revision: x, directory: a, files: [a.ptn, v.ptn, m.json], vision: v.ptn}",
+    "{repo_id: o/r, revision: x, directory: a, files: [a.ptn, m.json], vision: v.ptn, vision_manifest: m.json}",
+    "{repo_id: o/r, revision: x, directory: a, vision: v.ptn, vision_manifest: m.json}",
+    "{repo_id: o/r, revision: x, directory: a, files: [a.pte, v.ptn, m.json], vision: v.ptn, vision_manifest: m.json}",
+])
+def test_vision_companions_are_declared_together_in_a_ptn_export(tmp_path, monkeypatch, variant):
+    path = tmp_path / "models.yaml"
+    path.write_text(f"local:\n  backends:\n    native: {{platform: linux-x86_64, default_variant: a, variants: {{a: {variant}}}}}\n")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    with pytest.raises(ValueError, match="vision and vision_manifest go together|exactly one .pte or .ptn"):
+        model_catalog.load_catalog()

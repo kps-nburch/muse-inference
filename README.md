@@ -68,6 +68,15 @@ Only a runtime that provides `libamdhip64.so.7`, such as ROCm 10.0, is used; a R
 
 If the ROCm runtime cannot be loaded, or AMD's runtime packages lack the device package for one of your GPUs, `--native-device auto` serves on the CPU and prints one line saying why, naming any package to install; `--native-device gpu` stops with that reason instead.
 
+A `.ptn` model reads images through a separate vision package: a `.ptn` and its pair manifest, a small JSON file that names the model, vision package and tokenizer by SHA-256. Pass both:
+
+```sh
+muse-inference serve --model /path/to/model.ptn \
+  --native-vision-ptn /path/to/vision.ptn --native-vision-manifest /path/to/pair.json
+```
+
+A catalog variant can list them as `vision` and `vision_manifest`; `pull` then downloads them with the model. The worker refuses a package that does not match the manifest. DFlash stays on with images when the installed launcher supports it; otherwise `serve` turns it off and prints one line. The ExecuTorch revision this release is built from does not serve images with `.ptn` models yet: until it is updated, `serve` stops with "This installation cannot serve images with .ptn models: its launcher has no native vision support." Text-only serving is unaffected.
+
 > **Temporary — remove before the Glimmer 1.5 release:** The example below is for testing local release candidates.
 
 For a local release-candidate `.pte`, you can choose the tokenizer folder directly:

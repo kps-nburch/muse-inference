@@ -13,7 +13,7 @@ from threading import Thread
 from unittest.mock import Mock
 
 import pytest
-from muse_inference import launch, webui
+from muse_inference import glimmer, launch, webui
 from muse_inference.cli import main
 from muse_inference.config import load_settings
 
@@ -687,3 +687,19 @@ def test_missing_webui_has_install_instructions(monkeypatch):
     monkeypatch.setattr(webui.shutil, "which", lambda _: None)
     with pytest.raises(ValueError, match="uv tool install --python 3.12 open-webui==0.13.3"):
         webui.launch_open_webui(Path("unused.pte"), load_settings({}))
+
+
+@pytest.mark.parametrize(("vision", "images"), [(True, True), (False, False)])
+def test_open_webui_offers_images_for_a_ptn_with_a_vision_pair(tmp_path, vision, images):
+    # The agent launchers and Open WebUI decide image support the same way.
+    settings = load_settings(
+        {"native_vision_ptn": "/models/vision.ptn", "native_vision_manifest": "/models/pair.json"} if vision else {}
+    )
+    model = tmp_path / "model.ptn"
+    model.touch()
+    assert glimmer.accepts_images(model, settings) is images
+    env = webui._environment(
+        tmp_path, "http://localhost:8000", "http://localhost:8080", model, "fixture", images=glimmer.accepts_images(model, settings)
+    )
+    capabilities = json.loads(env["DEFAULT_MODEL_METADATA"])["capabilities"]
+    assert capabilities["vision"] is images and capabilities["file_upload"] is images

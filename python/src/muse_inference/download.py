@@ -151,13 +151,13 @@ def _local_export(source: ModelSource) -> tuple[Path, list[Path]] | None:
             return None
         names = {str(p.relative_to(snapshot)): None for p in directory.iterdir()}
         try:
-            filename = _select_model(names, source.directory)
+            filename = _select_model(names, source.directory, source.vision)
         except ValueError:
             return None
         required = [snapshot / name for name in _export_files(filename, names, dflash=source.dflash, draft=source.dflash_draft)]
     else:
         names = {str(PurePosixPath(source.directory) / name): None for name in source.files}
-        filename = _select_model(names, source.directory)
+        filename = _select_model(names, source.directory, source.vision)
         required = [snapshot / name for name in names]
     return snapshot / filename, required
 
@@ -399,12 +399,12 @@ def _download_size(names: list[str], files: dict[str, int | None]) -> str:
     return f"{total} bytes"
 
 
-def _select_model(files: dict[str, int | None], directory: str) -> str:
+def _select_model(files: dict[str, int | None], directory: str, vision: str | None = None) -> str:
     directory = str(PurePosixPath(directory))
     models = sorted(
         name
         for name in files
-        if is_model(name) and str(PurePosixPath(name).parent) == directory
+        if is_model(name) and PurePosixPath(name).name != vision and str(PurePosixPath(name).parent) == directory
     )
     if not models:
         raise ValueError(f"No .pte or .ptn files found in export directory {directory!r}.")
@@ -430,7 +430,7 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
     try:
         info = HfApi().model_info(repo_id, revision=source.revision, files_metadata=True)
         files = {file.rfilename: file.size for file in info.siblings}
-        filename = _select_model(files, source.directory)
+        filename = _select_model(files, source.directory, source.vision)
         required = _export_files(filename, files, dflash=source.dflash, draft=source.dflash_draft)
         if source.files is not None:
             declared = [str(PurePosixPath(source.directory) / name) for name in source.files]

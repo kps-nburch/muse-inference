@@ -18,6 +18,13 @@ serve is refused before anything downloads. A variant may list `sha256` digests
 for its files: `pull` checks them against the Hub's record before downloading
 and against the downloaded bytes after.
 
+A native variant can also carry a vision package: `vision` names its `.ptn` and
+`vision_manifest` its pair manifest. Both are listed in `files`, they go
+together, and `pull` downloads them with the model. Add them to a released
+model only once the ExecuTorch revision the wheels pin serves native vision:
+until then `serve` refuses images with `.ptn` models, and the CI image smoke
+covers only the CUDA `.pte` export.
+
 When Glimmer 1.5 is ready, fill in its Metal and CUDA `backends` with tested default variants, immutable Hub revisions, and complete export file lists. Then change `glimmer: glimmer_1_0` to `glimmer: glimmer_1_5` and ship the updated catalog in a new wheel. Keep `"1.0": glimmer_1_0` and its exports. `pull glimmer` saves the selected `.pte` and `serving.tokenizer` together; bare `serve` uses that saved pair offline. Updating the wheel alone does not change a user's existing selection.
 
 The canonical name is the default OpenAI model ID. Glimmer 1.0 sets `serving.model_id` for existing API clients. A release profile supplies the worker, tokenizer, tool parser and agent reasoning levels. A variant inherits the profile and can override individual fields, including its API ID. An empty `reasoning_efforts` list disables reasoning controls in agent launches.

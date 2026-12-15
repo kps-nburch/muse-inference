@@ -249,6 +249,7 @@ def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_pat
         (["--native-dflash-max-verify-rows", "24"], None),
         (["--native-cpu-threads", "16"], None),
         (["--native-kv-storage", "q4_1"], None),
+        (["--native-vision-ptn", "/models/vision.ptn", "--native-vision-manifest", "/models/pair.json"], None),
         ([], 'kv_storage = "q4_gs32_zpf16"\n'),
         ([], "[backends.metal]\nhelion_attention = false\n[backends.cuda]\nhelion_attention = false\n"),
     ],
@@ -276,9 +277,13 @@ def test_requested_serving_settings_start_own_script_server(tmp_path, monkeypatc
     assert start.call_args.args[0] == model
 
 
-@pytest.mark.parametrize(("files", "draft"), [(["model.ptn", "dflash.ptn"], None), (["model.ptn", "dflash2.ptn"], "dflash2.ptn")])
-def test_a_selection_with_a_draft_starts_its_own_script_server(tmp_path, monkeypatch, files, draft):
-    # The selection's draft is not advertised either, so a script serving it starts its own server.
+@pytest.mark.parametrize(("files", "draft", "vision"), [
+    (["model.ptn", "dflash.ptn"], None, None),
+    (["model.ptn", "dflash2.ptn"], "dflash2.ptn", None),
+    (["model.ptn", "encoder.ptn", "pair.json"], None, ("encoder.ptn", "pair.json")),
+], ids=["draft beside", "named draft", "vision pair"])
+def test_a_selection_with_a_companion_starts_its_own_script_server(tmp_path, monkeypatch, files, draft, vision):
+    # The selection's draft and vision pair are not advertised either, so a script serving it starts its own server.
     from muse_inference import download, launch
 
     model = tmp_path / "model.ptn"
@@ -286,7 +291,10 @@ def test_a_selection_with_a_draft_starts_its_own_script_server(tmp_path, monkeyp
         (tmp_path / name).touch()
     script = tmp_path / "run.py"
     script.touch()
-    pulled = download.PulledModel(path=model, files=files, dflash=True, dflash_draft=draft)
+    pulled = download.PulledModel(
+        path=model, files=files, dflash=draft is not None or "dflash.ptn" in files, dflash_draft=draft,
+        vision=vision and vision[0], vision_manifest=vision and vision[1],
+    )
     monkeypatch.setattr(download, "default_model", lambda: pulled)
     monkeypatch.setattr(launch, "reusable_server", Mock(side_effect=AssertionError("cannot be verified")))
     start = Mock(return_value=0)

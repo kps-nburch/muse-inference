@@ -9,7 +9,15 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from .config import ReasoningEffort
 from .resources import resource_path
@@ -53,6 +61,9 @@ class ModelExport(ServingProfile):
     dflash: bool = False
     dflash_n_draft: int | None = Field(default=None, ge=0)
     context: int | None = Field(default=None, gt=1)
+    # A .ptn variant's vision package and its pair manifest: names in files, not a fixed name.
+    vision: str | None = None
+    vision_manifest: str | None = None
     files: list[str] | None = None
     # Optional SHA-256 per declared file; pull refuses a file whose bytes differ.
     sha256: dict[str, str] | None = None
@@ -61,12 +72,15 @@ class ModelExport(ServingProfile):
 
     @field_validator("files")
     @classmethod
-    def export_filenames(cls, value: list[str] | None) -> list[str] | None:
-        if value is not None and (
-            len(value) != len(set(value))
-            or sum(is_model(name) for name in value) != 1
-            or any(name != PurePosixPath(name).name or name in {"", ".", ".."} for name in value)
-        ):
+    def export_filenames(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
+        if value is None:
+            return value
+        vision = info.data.get("vision")
+        unique = len(value) == len(set(value))
+        # A vision package is a .ptn too, but not the export's model.
+        one_model = len([name for name in value if is_model(name) and name != vision]) == 1
+        plain_names = all(name == PurePosixPath(name).name and name not in {"", ".", ".."} for name in value)
+        if not (unique and one_model and plain_names):
             raise ValueError("export files must be unique filenames including exactly one .pte or .ptn")
         return value
 
@@ -84,6 +98,12 @@ class ModelExport(ServingProfile):
             or (self.files is not None and self.dflash_draft not in self.files)
         ):
             raise ValueError(f"dflash_draft must be one of {', '.join(DFLASH_DRAFTS)}, declared in files, with dflash: true")
+        companions = (self.vision, self.vision_manifest)
+        if any(companions) and (
+            not all(companions) or self.files is None or engine_of(self.files) != "native"
+            or not set(companions) <= set(self.files)
+        ):
+            raise ValueError("vision and vision_manifest go together, declared in the files of a .ptn export")
         return self
 
 

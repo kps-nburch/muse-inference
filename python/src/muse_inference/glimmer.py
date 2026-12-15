@@ -16,6 +16,7 @@ from importlib import metadata
 from pathlib import Path
 
 from ._pte import has_vision_encoder
+from ._vision import check_pair
 from .catalog import DFLASH_DRAFTS
 from .config import Settings
 from .resources import installed_backend, native_dir, resource_path
@@ -31,6 +32,11 @@ def supports_images(model: Path) -> bool:
     except (OSError, ValueError):
         # An unavailable or unrecognized export must not enable vision or block text startup.
         return False
+
+
+def accepts_images(model: Path, settings: Settings) -> bool:
+    """Whether serve takes images for this model: a .pte with its vision program, or a .ptn with a vision pair."""
+    return supports_images(model) or (model.suffix == ".ptn" and settings.native_vision_ptn is not None)
 
 
 NVIDIA_DRIVER = Path("/proc/driver/nvidia/version")
@@ -159,6 +165,27 @@ def native_dflash_options(model: Path, settings: Settings, device: str) -> list[
     return options
 
 
+def native_vision_options(settings: Settings) -> list[str]:
+    """Image prompts for a .ptn model: a vision package and the manifest that pairs it with the model.
+
+    The launcher hashes the files against the manifest and the worker checks the rest, so serve only
+    checks that the files exist and the manifest is well formed.
+    """
+    paths = (settings.native_vision_ptn, settings.native_vision_manifest)
+    if not any(paths):
+        return []
+    if not all(paths):
+        raise ValueError("--native-vision-ptn and --native-vision-manifest go together.")
+    if "--native-vision-ptn" not in launcher_help():
+        raise ValueError("This installation cannot serve images with .ptn models: its launcher has no native vision support.")
+    vision, manifest = (Path(path).expanduser().resolve() for path in paths)
+    check_pair(vision, manifest)
+    return ["--native-vision-ptn", str(vision), "--native-vision-manifest", str(manifest)]
+
+
+VISION_DFLASH_REFUSAL = "Native vision does not support --dflash"
+
+
 def _launcher_refusal(*options: str) -> str | None:
     """The packaged launcher's argument error for a native .ptn command line with these options.
 
@@ -193,6 +220,15 @@ def _launcher_refusal(*options: str) -> str | None:
                 os.environ[name] = value
     # Only the error line: the usage printed before it names every option.
     return "\n".join(line for line in errors.getvalue().splitlines() if "error:" in line)
+
+
+@functools.cache
+def native_vision_dflash_supported() -> bool:
+    """Whether the packaged launcher serves images with DFlash: earlier image launchers refuse the pair."""
+    absent = "/nonexistent/muse-inference-probe"
+    errors = _launcher_refusal("--native-vision-ptn", f"{absent}-vision.ptn", "--native-vision-manifest", f"{absent}.json",
+                               "--dflash", "--dflash-draft", f"{absent}-draft.ptn")
+    return errors is not None and VISION_DFLASH_REFUSAL not in errors
 
 
 @functools.cache
@@ -241,11 +277,17 @@ def server_options(model: Path, settings: Settings) -> list[str]:
     if settings.prefix_cache_entries > 0 and settings.prefix_checkpoint_prompt_end == "every":
         options.extend(["--prefix-checkpoint-prompt-end", "every"])
     if native:
-        # The .ptn holds every weight; a DFlash draft is its own package; images are not supported yet.
+        # The .ptn holds every weight; a DFlash draft and a vision package are packages of their own.
         device = native_device(settings)
-        return options + native_options(settings, device) + native_dflash_options(model, settings, device)
+        vision = native_vision_options(settings)
+        if vision and settings.dflash and not native_vision_dflash_supported():
+            print("DFlash is off: this installation's launcher does not serve images with DFlash.", file=sys.stderr)
+            settings = settings.model_copy(update={"dflash": False})
+        return options + native_options(settings, device) + vision + native_dflash_options(model, settings, device)
     if settings.dflash and settings.dflash_draft:
         raise ValueError("--dflash-draft is for .ptn models; a .pte carries its own DFlash program.")
+    if settings.native_vision_ptn or settings.native_vision_manifest:
+        raise ValueError("--native-vision-ptn is for .ptn models; a .pte carries its own vision encoder.")
     if platform.system() == "Linux":
         data = model.with_name("aoti_cuda_blob.ptd")
         if not data.is_file():
