@@ -1571,3 +1571,16 @@ local:
     assert download.default_model() is None
     if damage == "hub record":
         hub.fetch.assert_not_called()
+
+
+def test_the_rocm_build_pulls_the_native_export_of_glimmer(monkeypatch):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    source = download._model_source("glimmer")
+    assert source.directory == "muse-glimmer-k-quant-17G-128K-native"
+    assert source.files == ["muse-glimmer-k-quant-17G-128K-native.ptn", "dflash.ptn"]
+    assert source.dflash and source.dflash_n_draft == 7 and set(source.sha256) == set(source.files)
+    # The CUDA wheel keeps its .pte default.
+    monkeypatch.setattr(download, "installed_backend", lambda: "cuda")
+    assert download._model_source("glimmer").directory.endswith("-cuda")

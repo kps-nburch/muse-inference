@@ -56,6 +56,8 @@ for f in /sys/class/kfd/kfd/topology/nodes/*/properties; do awk '$1 == "gfx_targ
 
 Or use a system-wide ROCm 10.0 installation instead. Then install the `+rocm10.0` wheel with the commands above; that step uses PyPI as usual. Upgrade the same way, from GitHub Releases: `pip install -U muse-inference` would replace the ROCm build with the next PyPI wheel.
 
+With the ROCm build, `muse-inference pull glimmer` downloads the `.ptn` export that its worker serves (about 18 GB with its DFlash draft). It refuses the CUDA `.pte` exports.
+
 `muse-inference serve` looks for the ROCm runtime in this order and puts the first match on the worker's library path, printing `ROCm runtime: …`, unless it is already there:
 
 1. AMD's ROCm runtime packages in the same Python environment.
