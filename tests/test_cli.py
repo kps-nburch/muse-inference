@@ -365,6 +365,19 @@ def test_invalid_configuration_is_rejected(tmp_path, setting):
         load_settings({}, path)
 
 
+@pytest.mark.parametrize(("backend", "hint"), [
+    ("rocm", "Pass --model /path/to/model.ptn; the bundled catalog lists no .ptn yet."),
+    (None, "Run muse-inference pull glimmer_1_0 or pass --model /path/to/model.pte."),
+])
+def test_serve_without_a_model_names_what_this_build_serves(monkeypatch, capsys, backend, hint):
+    from muse_inference import download
+
+    monkeypatch.setattr(download, "default_model", lambda: None)
+    monkeypatch.setattr(download, "installed_backend", lambda: backend)
+    assert main(["serve"]) == 1
+    assert hint in capsys.readouterr().err
+
+
 @pytest.fixture
 def serve_with_startup_error(tmp_path, monkeypatch):
     """Run the real server on a free port with an app whose startup raises `error`."""

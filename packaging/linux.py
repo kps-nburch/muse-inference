@@ -1,4 +1,4 @@
-"""Bundle the CUDA worker's ELF dependencies with paths relative to the wheel."""
+"""Bundle the Linux worker's ELF dependencies with paths relative to the wheel."""
 
 from __future__ import annotations
 
@@ -98,13 +98,22 @@ def dependencies(
     return libraries
 
 
+# The CPU variant ggml falls back to on any x86-64 CPU, which must keep to the baseline.
+BASELINE_CPU_VARIANT = "libggml-cpu-x64.so"
+
+
+def cpu_variant(binary: Path) -> bool:
+    """ggml loads an optimized CPU variant only on CPUs that support it, so it may exceed the baseline."""
+    return re.fullmatch(r"libggml-cpu-[a-z0-9_]+\.so", binary.name) is not None and binary.name != BASELINE_CPU_VARIANT
+
+
 def check_elf(
     binary: Path, *, bundled: bool = False, system: set[str] | frozenset[str] = frozenset()
 ) -> None:
     header = readelf("-h", str(binary))
     if "Advanced Micro Devices X86-64" not in header or "ELF64" not in header:
         raise ValueError(f"Expected an x86_64 ELF binary: {binary}")
-    notes = readelf("--notes", str(binary))
+    notes = "" if cpu_variant(binary) else readelf("--notes", str(binary))
     isa = re.findall(r"x86 ISA needed: ([^\n]+)", notes)
     if any(re.search(r"x86-64-v[3-9]", value) for value in isa):
         raise ValueError(f"Native payload exceeds the x86-64-v2 CPU baseline: {binary}")
@@ -123,10 +132,17 @@ def check_elf(
             raise ValueError(f"Native runtime must use only $ORIGIN: {binary} ({paths})")
 
 
-def bundle(worker: Path, native: Path, *, system: frozenset[str] = CUDA_DRIVER_LIBRARIES) -> list[Path]:
+def bundle(
+    worker: Path,
+    native: Path,
+    *,
+    modules: list[Path] | tuple[Path, ...] = (),
+    system: set[str] | frozenset[str] = CUDA_DRIVER_LIBRARIES,
+) -> list[Path]:
+    """Copy the worker, the modules it loads at run time and their dependencies."""
     check_elf(worker, system=system)
     native.mkdir(parents=True, exist_ok=True)
-    pending = {worker.name: worker, **dependencies(worker, system=system)}
+    pending = {worker.name: worker, **{module.name: module for module in modules}, **dependencies(worker, system=system)}
     runtime = os.environ.get("MUSE_INFERENCE_CXX_RUNTIME_DIR")
     runtime = Path(runtime).expanduser().resolve() if runtime else None
     copied = {}

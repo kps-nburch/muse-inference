@@ -71,6 +71,14 @@ def test_ldd_missing_symbol_version_is_an_error_at_exit_zero(monkeypatch, stream
         dependencies(Path("worker"))
 
 
+@pytest.mark.parametrize(("name", "variant"), [
+    ("libggml-cpu-haswell.so", True), ("libggml-cpu-x64.so", False), ("libggml-hip.so", False),
+    ("libggml-base.so.1", False), ("muse_glimmer_batching_worker", False), ("libggml-cpu.so", False),
+])
+def test_only_ggml_cpu_variants_may_exceed_the_cpu_baseline(name, variant):
+    assert runpy.run_path(str(ROOT / "packaging/linux.py"))["cpu_variant"](Path(name)) is variant
+
+
 def test_rocm_runtime_library_names_follow_the_release_line():
     names = runpy.run_path(str(ROOT / "packaging/linux.py"))["rocm_runtime_libraries"]
     assert names("6.4") == {"libamdhip64.so.6", "libhipblas.so.2", "librocblas.so.4"}
@@ -163,6 +171,30 @@ def test_native_payload_enforces_x86_64_v2_baseline(tmp_path, isa):
     else:
         with pytest.raises(ValueError, match="exceeds the x86-64-v2 CPU baseline"):
             check(binary)
+
+
+@pytest.mark.skipif(platform.system() != "Linux", reason="ELF test")
+@pytest.mark.parametrize(("name", "accepted"), [("libggml-cpu-haswell.so", True), ("libggml-cpu-x64.so", False)])
+def test_the_baseline_cpu_variant_keeps_to_x86_64_v2(tmp_path, name, accepted):
+    # ggml falls back to the x64 variant on any x86-64 CPU; only the optimized ones may need more.
+    for tool in ("gcc", "readelf", "ldd"):
+        if not shutil.which(tool):
+            pytest.skip(f"{tool} required for native packaging test")
+    (tmp_path / "module.c").write_text("int answer(void) { return 42; }\n")
+    (tmp_path / "isa.S").write_text(
+        '.section .note.gnu.property,"a"\n.p2align 3\n'
+        '.long 4,16,5\n.asciz "GNU"\n.p2align 3\n'
+        '.long 0xc0008002,4,4,0\n'
+        '.section .note.GNU-stack,"",@progbits\n'
+    )
+    module = tmp_path / name
+    subprocess.run(["gcc", "-shared", "-fPIC", str(tmp_path / "module.c"), str(tmp_path / "isa.S"), "-o", str(module)], check=True)
+    check = runpy.run_path(str(ROOT / "packaging/linux.py"))["check_elf"]
+    if accepted:
+        check(module)
+    else:
+        with pytest.raises(ValueError, match="exceeds the x86-64-v2 CPU baseline"):
+            check(module)
 
 
 @pytest.mark.skipif(platform.system() != "Linux", reason="ELF test")
@@ -267,9 +299,11 @@ def test_no_rocm_runtime_library_ships_in_the_wheel(tmp_path, name):
         check(tmp_path, allowed)
 
 
-def fixture_wheel(tmp_path, provenance, *, local=None, libraries=None):
-    """A Linux wheel that check_wheel accepts, with a real $ORIGIN worker; libraries maps a file name
-    in _native/ to its gcc arguments, which the worker does not link."""
+def fixture_wheel(tmp_path, provenance, *, local=None, libraries=None, worker=(), notices=None):
+    """A Linux wheel that check_wheel accepts, with a real $ORIGIN worker built with the extra gcc
+    arguments worker; libraries maps a file name in _native/ to its gcc arguments, which the worker
+    does not link. A ROCm wheel's notices cover its linked code unless notices replaces them, as
+    roots or as roots mapped to their license texts."""
     import json
     import tomllib
     import zipfile
@@ -281,7 +315,11 @@ def fixture_wheel(tmp_path, provenance, *, local=None, libraries=None):
     build.mkdir()
     (build / "main.c").write_text("int main(void) { return 0; }\n")
     (build / "library.c").write_text("int answer(void) { return 42; }\n")
-    subprocess.run(["gcc", str(build / "main.c"), "-Wl,-rpath,$ORIGIN", "-o", str(build / "muse_glimmer_batching_worker")], check=True)
+    subprocess.run(["gcc", str(build / "main.c"), "-Wl,-rpath,$ORIGIN", *worker, "-o", str(build / "muse_glimmer_batching_worker")],
+                   check=True)
+    if notices is None and provenance.get("backend") == "rocm":
+        rocm = runpy.run_path(str(ROOT / "packaging/rocm.py"))
+        notices = [*rocm["LICENSE_ROOTS"], *rocm["PAYLOAD_LICENSES"]]
     for name, args in (libraries or {}).items():
         subprocess.run(["gcc", "-shared", "-fPIC", str(build / "library.c"), *args, "-o", str(build / name)], check=True)
     wheel = tmp_path / f"muse_inference-{full_version}-{tag}.whl"
@@ -295,7 +333,11 @@ def fixture_wheel(tmp_path, provenance, *, local=None, libraries=None):
         resources += [f"tokenizers/{model}/{asset}" for model in ("glimmer_1_0", "glimmer_1_5")
                       for asset in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja")]
         for name in resources:
-            archive.writestr(f"muse_inference/{name}", "fixture\n")
+            text = "fixture\n"
+            if notices is not None and name == "_native/THIRD_PARTY_NOTICES":
+                texts = notices if isinstance(notices, dict) else dict.fromkeys(notices, "text")
+                text = "".join(f"--- {root}/LICENSE ---\n\n{body}\n" for root, body in texts.items())
+            archive.writestr(f"muse_inference/{name}", text)
         archive.writestr("muse_inference/_vendor/provenance.json", json.dumps({"revision": "c" * 40, **provenance}))
         info = f"muse_inference-{full_version}.dist-info"
         archive.writestr(f"{info}/WHEEL", f"Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: {tag}\n")
@@ -317,3 +359,77 @@ def test_the_wheel_check_covers_libraries_the_worker_does_not_link(tmp_path):
     (tmp_path / "bad").mkdir()
     with pytest.raises(ValueError, match=r"must use only \$ORIGIN: .*libmodule.so"):
         check(fixture_wheel(tmp_path / "bad", cuda, libraries={"libmodule.so": ["-Wl,-rpath,/opt/build/lib"]}))
+
+
+@pytest.fixture
+def rocm_wheel(tmp_path):
+    """Build ROCm fixture wheels whose HIP module links a stand-in ROCm runtime that the host lacks."""
+    for tool in ("gcc", "readelf", "ldd"):
+        if not shutil.which(tool):
+            pytest.skip(f"{tool} required for native packaging test")
+    runtime = tmp_path / "rocm"
+    runtime.mkdir()
+    (runtime / "hip.c").write_text("int hipInit(unsigned flags) { return flags; }\n")
+    subprocess.run(["gcc", "-shared", "-fPIC", str(runtime / "hip.c"), "-Wl,-soname,libamdhip64.so.7",
+                    "-o", str(runtime / "libamdhip64.so.7")], check=True)
+    hip = ["-Wl,-rpath,$ORIGIN", f"-L{runtime}", "-Wl,--no-as-needed", "-l:libamdhip64.so.7"]
+    provenance = {"backend": "rocm", "rocm_version": "10.0", "gpu_targets": "gfx942", "ggml_backend_dl": True}
+    builds = iter(range(100))
+
+    def build(modules=("libggml-cpu-x64.so", "libggml-hip.so"), *, linked=(), worker=False, **kwargs):
+        directory = tmp_path / f"wheel-{next(builds)}"
+        directory.mkdir()
+        libraries = {name: hip if name == "libggml-hip.so" or name in linked else ["-Wl,-rpath,$ORIGIN"] for name in modules}
+        return fixture_wheel(directory, provenance, local="rocm10.0", libraries=libraries, worker=hip[1:] if worker else (),
+                             **kwargs)
+
+    return build
+
+
+@pytest.mark.skipif(platform.system() != "Linux", reason="ELF test")
+def test_only_the_hip_module_may_link_the_rocm_runtime(rocm_wheel):
+    check = runpy.run_path(str(ROOT / "packaging/check_wheel.py"))["check_wheel"]
+    check(rocm_wheel())
+    # Linked directly to the runtime, the worker would exit 127 on a host without ROCm.
+    with pytest.raises(ValueError, match="Unresolved native dependency: libamdhip64.so.7 .*muse_glimmer_batching_worker"):
+        check(rocm_wheel(worker=True))
+    with pytest.raises(ValueError, match="Unresolved native dependency: libamdhip64.so.7 .*libggml-cpu-x64.so"):
+        check(rocm_wheel(linked=["libggml-cpu-x64.so"]))
+
+
+@pytest.mark.skipif(platform.system() != "Linux", reason="ELF test")
+def test_the_wheel_check_requires_the_rocm_modules_and_notices(rocm_wheel):
+    check = runpy.run_path(str(ROOT / "packaging/check_wheel.py"))["check_wheel"]
+    with pytest.raises(ValueError, match="runtime-loaded ggml modules: libggml-hip.so"):
+        check(rocm_wheel(modules=["libggml-cpu-x64.so"]))
+    with pytest.raises(ValueError, match="notices differ from its contents"):
+        check(rocm_wheel(notices=["third-party/flatcc"]))
+    rocm = runpy.run_path(str(ROOT / "packaging/rocm.py"))
+    texts = dict.fromkeys([*rocm["LICENSE_ROOTS"], *rocm["PAYLOAD_LICENSES"]], "text")
+    with pytest.raises(ValueError, match="empty license texts: libzip/LICENSE"):
+        check(rocm_wheel(notices={**texts, "libzip": " "}))
+
+
+@pytest.mark.parametrize(("report", "error"), [
+    ('{"schema": 1, "devices": [{"type": "cpu"}]}', None),
+    ('{"schema": 1, "devices": [{"type": "gpu"}]}', "reports no CPU device"),
+    (None, "reports no CPU device"),
+])
+def test_the_installed_rocm_worker_reports_a_cpu_without_rocm(tmp_path, monkeypatch, report, error):
+    from muse_inference import resources
+    from muse_inference import runtime as installed
+
+    check = runpy.run_path(str(ROOT / "packaging/check_wheel.py"))["INSTALLED_DEVICE_CHECK"]
+    worker = tmp_path / "muse_glimmer_batching_worker"
+    # A worker linked to an absent ROCm runtime fails to load: the loader exits 127.
+    worker.write_text("#!/bin/sh\n" + (f"echo '{report}'\n" if report else "exit 127\n"))
+    worker.chmod(0o755)
+    monkeypatch.setattr(installed, "native_dir", lambda: tmp_path)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/rocm/lib")
+    for backend in ("cuda", "rocm"):
+        monkeypatch.setattr(resources, "installed_backend", lambda: backend)
+        if error and backend == "rocm":
+            with pytest.raises(AssertionError, match=error):
+                exec(check, {"workers": {worker.name}})
+        else:
+            exec(check, {"workers": {worker.name}})

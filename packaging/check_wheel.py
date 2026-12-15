@@ -49,7 +49,8 @@ def linux_runtime(provenance: dict, local: str | None, linux: dict) -> frozenset
             raise ValueError("ROCm wheels require rocm_version and gpu_targets provenance")
         if local != f"rocm{version}":
             raise ValueError(f"ROCm {version} wheels must carry the local version rocm{version}")
-        return linux["rocm_runtime_libraries"](version)
+        # A ROCm worker uses the GCC runtime that manylinux_2_34 systems provide.
+        return linux["rocm_runtime_libraries"](version) | linux["CXX_RUNTIME_LIBRARIES"]
     raise ValueError("Linux wheels require CUDA 13.2 provenance, or ROCm provenance and version")
 
 
@@ -66,6 +67,17 @@ def check_unbundled(native: Path, system: frozenset[str]) -> None:
         raise ValueError(f"System runtime libraries must not ship in the wheel: {', '.join(shipped)}")
 
 
+def file_runtime(binary: Path, provenance: dict, system: frozenset[str], linux: dict) -> frozenset[str]:
+    """What one file may load from the system. In a ROCm wheel only the HIP backend, which ggml
+    loads only where ROCm is present, may link the ROCm runtime; the worker and CPU modules must
+    start without it, so a host without ROCm still serves on the CPU."""
+    if provenance.get("backend") != "rocm":
+        return system
+    if binary.name == runpy.run_path(str(ROOT / "packaging/rocm.py"))["HIP_MODULE"]:
+        return system
+    return system - linux["rocm_runtime_libraries"](provenance["rocm_version"])
+
+
 def install_environment(environment: Path, root: Path) -> dict[str, str]:
     """The installed wheel's environment: no source tree, Xcode or local catalog leaks in."""
     env = os.environ.copy()
@@ -73,6 +85,32 @@ def install_environment(environment: Path, root: Path) -> dict[str, str]:
         env.pop(name, None)
     env.update(PATH=str(environment / "bin"), DEVELOPER_DIR=str(root / "no-xcode"))
     return env
+
+
+def check_modules(native: Path, provenance: dict) -> None:
+    """A ROCm wheel's worker loads ggml's CPU and HIP backends from its own directory."""
+    if provenance.get("backend") != "rocm":
+        return
+    rocm = runpy.run_path(str(ROOT / "packaging/rocm.py"))
+    missing = [name for name in rocm["REQUIRED_MODULES"] if not (native / name).is_file()]
+    if missing or provenance.get("ggml_backend_dl") is not True:
+        raise ValueError(f"ROCm wheels need runtime-loaded ggml modules: {', '.join(missing) or 'ggml_backend_dl'}")
+
+
+def check_notices(notices: str, provenance: dict) -> None:
+    """A ROCm wheel's notices cover exactly the third-party code its worker and modules contain."""
+    if provenance.get("backend") != "rocm":
+        return
+    rocm = runpy.run_path(str(ROOT / "packaging/rocm.py"))
+    covered = {header.rsplit("/", 1)[0] for header in re.findall(r"^--- (.+) ---$", notices, re.MULTILINE)}
+    expected = {*rocm["LICENSE_ROOTS"], *rocm["PAYLOAD_LICENSES"]}
+    if covered != expected:
+        missing, extra = sorted(expected - covered), sorted(covered - expected)
+        raise ValueError(f"ROCm wheel notices differ from its contents: missing {missing}, extra {extra}")
+    sections = re.split(r"^--- (.+) ---$", notices, flags=re.MULTILINE)[1:]
+    empty = [header for header, text in zip(sections[::2], sections[1::2]) if not text.strip()]
+    if empty:
+        raise ValueError(f"ROCm wheel notices have empty license texts: {', '.join(empty)}")
 
 
 def check_wheel(wheel: Path) -> None:
@@ -138,11 +176,11 @@ def check_wheel(wheel: Path) -> None:
                     filename = name.rsplit("/", 1)[1]
                     (native / filename).write_bytes(archive.read(name))
             check_unbundled(native, system)
-            linux_build["check_elf"](
-                native / "muse_glimmer_batching_worker", bundled=True, system=system
-            )
-            for binary in native.glob("*.so*"):
-                linux_build["check_elf"](binary, bundled=True, system=system)
+            for binary in (native / "muse_glimmer_batching_worker", *native.glob("*.so*")):
+                allowed = file_runtime(binary, provenance, system, linux_build)
+                linux_build["check_elf"](binary, bundled=True, system=allowed)
+            check_modules(native, provenance)
+            check_notices((native / "THIRD_PARTY_NOTICES").read_text(), provenance)
         else:
             architecture = subprocess.check_output(
                 ["lipo", "-archs", str(worker)], text=True
@@ -175,6 +213,101 @@ def check_wheel(wheel: Path) -> None:
     print(f"Verified {wheel.name}: native payload and bundled dependencies.")
 
 
+# Run inside the installed wheel's environment, from an empty working directory: every
+# packaged model this installation can serve must give the launcher valid options. The
+# ROCm worker serves only .ptn exports and the other workers only .pte ones; a ROCm wheel
+# whose catalog has no .ptn export yet checks the default model's profile with a .ptn.
+INSTALLED_MODELS_CHECK = """
+import platform
+from pathlib import Path
+from muse_inference._vendor.glimmer.serve_batching import _parse_args
+from muse_inference.catalog import is_model, load_catalog
+from muse_inference.config import Settings, load_settings
+from muse_inference.download import _model_source
+from muse_inference.glimmer import server_options
+from muse_inference.resources import installed_backend
+
+target = f'{platform.system().lower()}-{platform.machine().lower()}'
+pte = Path.cwd() / 'model.pte'
+pte.touch()
+pte.with_name('aoti_cuda_blob.ptd').touch()
+ptn = Path.cwd() / 'model.ptn'
+ptn.touch()
+rocm = installed_backend() == 'rocm'
+catalog = load_catalog()
+tokenizers, workers = set(), set()
+
+
+def check(profile, model):
+    settings = load_settings({**profile.model_dump(include=set(Settings.model_fields), exclude_none=True), 'native_device': 'cpu'})
+    _parse_args(server_options(model, settings))
+    tokenizers.add(settings.tokenizer)
+    workers.add(settings.worker)
+
+
+for name, release in catalog.models.items():
+    for variant, locations in release.variants.items():
+        if target in locations:
+            # The export's model decides, not a draft beside it; a directory-only entry names
+            # its model only online, so it counts as a .pte here.
+            model = next((file for file in locations[target].files or () if is_model(file)), '')
+            native = Path(model).suffix == '.ptn'
+            if native == rocm:
+                check(_model_source(name, variant), ptn if native else pte)
+if rocm and not workers:
+    check(catalog.models[catalog.resolve('glimmer')].serving, ptn)
+assert tokenizers and workers, f'No packaged model for {target}'
+"""
+
+
+# Also run inside the installed wheel's environment, after INSTALLED_MODELS_CHECK: the ROCm
+# worker must report a CPU without the ROCm runtime, which the HIP backend alone loads at run
+# time. The fresh environment has none of AMD's runtime wheels, and CI runs this before it
+# installs them.
+INSTALLED_DEVICE_CHECK = """
+import os
+from muse_inference.glimmer import parse_device_report, probe_native_devices
+from muse_inference.resources import installed_backend
+from muse_inference.runtime import native_dir
+
+if installed_backend() == 'rocm':
+    env = {key: value for key, value in os.environ.items() if key != 'LD_LIBRARY_PATH'}
+    for name in workers:
+        result = probe_native_devices(native_dir() / name, env)
+        report = parse_device_report(result) if result is not None else None
+        assert report is not None and 'cpu' in report.types and report.returncode == 0, (
+            f'{name} reports no CPU device without the ROCm runtime: {result and (result.stdout + result.stderr)}')
+"""
+
+
+INSTALL_CHECK = """
+import importlib.util
+import shutil
+import subprocess
+import sys
+from importlib.metadata import version
+from pathlib import Path
+from muse_inference.resources import resource_path
+from muse_inference.runtime import native_dir
+from transformers import AutoTokenizer
+
+assert all(shutil.which(tool) is None for tool in ('git', 'cmake', 'clang', 'xcrun', 'make'))
+assert importlib.util.find_spec('torch') is None
+assert native_dir().resolve().is_relative_to(Path(sys.prefix).resolve())
+assert resource_path('default_config.toml').resolve().is_relative_to(Path(sys.prefix).resolve())
+""" + INSTALLED_MODELS_CHECK + INSTALLED_DEVICE_CHECK + """
+for directory in tokenizers:
+    tokenizer = AutoTokenizer.from_pretrained(resource_path(directory), local_files_only=True)
+    assert tokenizer.decode(tokenizer.encode('Hello.', add_special_tokens=False)) == 'Hello.'
+for name in workers:
+    worker = subprocess.run([str(native_dir() / name), '--help'], capture_output=True, text=True)
+    assert worker.returncode in (0, 1) and 'prefix_checkpoint_prompt_end' in worker.stdout + worker.stderr, worker.stderr
+assert subprocess.check_output(['muse-inference', '--version'], text=True).strip() == version('muse-inference')
+subprocess.run(['muse-inference', 'serve', '--help'], check=True)
+print('Wheel installed and native worker started without source/build tools or PyTorch.')
+"""
+
+
 def test_install(wheel: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="muse-inference-wheel-") as directory:
         root = Path(directory)
@@ -201,51 +334,7 @@ def test_install(wheel: Path) -> None:
                 str(python),
                 "-I",
                 "-c",
-                """
-import importlib.util
-import platform
-import shutil
-import subprocess
-import sys
-from importlib.metadata import version
-from pathlib import Path
-from muse_inference._vendor.glimmer.serve_batching import _parse_args
-from muse_inference.catalog import load_catalog
-from muse_inference.config import Settings, load_settings
-from muse_inference.download import _model_source
-from muse_inference.glimmer import server_options
-from muse_inference.resources import resource_path
-from muse_inference.runtime import native_dir
-from transformers import AutoTokenizer
-
-assert all(shutil.which(tool) is None for tool in ('git', 'cmake', 'clang', 'xcrun', 'make'))
-assert importlib.util.find_spec('torch') is None
-assert native_dir().resolve().is_relative_to(Path(sys.prefix).resolve())
-assert resource_path('default_config.toml').resolve().is_relative_to(Path(sys.prefix).resolve())
-target = f'{platform.system().lower()}-{platform.machine().lower()}'
-model = Path.cwd() / 'model.pte'
-model.touch()
-model.with_name('aoti_cuda_blob.ptd').touch()
-tokenizers, workers = set(), set()
-for name, release in load_catalog().models.items():
-    for variant, locations in release.variants.items():
-        if target in locations:
-            source = _model_source(name, variant)
-            settings = load_settings(source.model_dump(include=set(Settings.model_fields), exclude_none=True))
-            _parse_args(server_options(model, settings))
-            tokenizers.add(settings.tokenizer)
-            workers.add(settings.worker)
-assert tokenizers and workers, f'No packaged model for {target}'
-for directory in tokenizers:
-    tokenizer = AutoTokenizer.from_pretrained(resource_path(directory), local_files_only=True)
-    assert tokenizer.decode(tokenizer.encode('Hello.', add_special_tokens=False)) == 'Hello.'
-for name in workers:
-    worker = subprocess.run([str(native_dir() / name), '--help'], capture_output=True, text=True)
-    assert worker.returncode in (0, 1) and 'prefix_checkpoint_prompt_end' in worker.stdout + worker.stderr, worker.stderr
-assert subprocess.check_output(['muse-inference', '--version'], text=True).strip() == version('muse-inference')
-subprocess.run(['muse-inference', 'serve', '--help'], check=True)
-print('Wheel installed and native worker started without source/build tools or PyTorch.')
-""",
+                INSTALL_CHECK,
             ],
             cwd=root,
             env=env,

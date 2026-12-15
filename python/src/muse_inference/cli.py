@@ -249,7 +249,9 @@ def main(argv: list[str] | None = None) -> int:
                     # Serve the draft the selection fetched, not another one beside it.
                     settings = settings.model_copy(update={"dflash_draft": str(pulled.path.with_name(drafts[0]))})
         if model is None:
-            raise ValueError("Run muse-inference pull glimmer_1_0 or pass --model /path/to/model.pte.")
+            from .download import missing_model_hint
+
+            raise ValueError(missing_model_hint())
         model = resolve_model(model)
         if model.suffix == ".ptn" and settings.dflash and "dflash" not in values and not pulled:
             # The platform's DFlash default describes a .pte, which carries its own draft;

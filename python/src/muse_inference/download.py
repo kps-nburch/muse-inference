@@ -19,7 +19,7 @@ from platformdirs import user_data_path
 from pydantic import model_validator
 
 from .catalog import DFLASH_DRAFTS, MODEL_SUFFIXES, ModelExport, ModelSource, is_model, load_catalog
-from .resources import served_model_suffix
+from .resources import installed_backend, served_model_suffix
 from .terminal import print_path
 
 # Hub 2 uses httpx2; Hub 1 uses httpx.
@@ -39,7 +39,8 @@ class PulledModel(ModelExport):
         return self
 
 
-def _model_source(version: str, variant: str | None = None) -> ModelSource:
+def _model_source(version: str, variant: str | None = None, *, servable: bool = True) -> ModelSource:
+    """The catalog source of a model version and variant; servable checks this build can run it (pull, not remove)."""
     catalog = load_catalog()
     version = catalog.resolve(version)
     model = catalog.models[version]
@@ -68,10 +69,36 @@ def _model_source(version: str, variant: str | None = None) -> ModelSource:
             f"Supported platforms: {', '.join(sorted(sources))}."
         )
     source = sources[target]
+    if servable and source.files is not None:
+        # A directory-only entry names its model once pull lists the export; check it there.
+        _check_servable(next(name for name in source.files if is_model(name)), f"{version!r} variant {variant!r} for {target}")
     profile = {"model_id": version, **model.serving.model_dump(exclude_none=True)}
     return source.model_copy(update={
         key: value for key, value in profile.items() if getattr(source, key) is None
     })
+
+
+def _check_servable(model: str, export: str) -> None:
+    """Refuse an export whose model, not merely a file beside it, this installation's worker cannot run,
+    before anything is downloaded or saved. A build that records no backend (a source checkout) is not checked."""
+    backend = installed_backend()
+    suffix = PurePosixPath(model).suffix
+    if backend == "rocm" and suffix != ".ptn":
+        # The ROCm worker is built only with the native backend, so a .pte export cannot run on it.
+        raise ValueError(
+            f"This ROCm build serves .ptn exports, and {export} is not one. "
+            "Serve a local .ptn with --model, or set MUSE_INFERENCE_CATALOG to a catalog that lists one."
+        )
+    if backend == "cuda" and suffix != ".pte":
+        # The CUDA worker has no native backend, so a .ptn export cannot run on it.
+        raise ValueError(f"This CUDA build serves .pte exports, and {export} is not one.")
+
+
+def missing_model_hint() -> str:
+    """What serve asks for when no model is set or pulled: this build's catalog route or a local model."""
+    if installed_backend() == "rocm":
+        return "Pass --model /path/to/model.ptn; the bundled catalog lists no .ptn yet."
+    return "Run muse-inference pull glimmer_1_0 or pass --model /path/to/model.pte."
 
 
 def default_model_file() -> Path:
@@ -195,7 +222,8 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
             return None
         selected = None
     if version is not None:
-        source = _model_source(version, variant)
+        # Removal deletes any cached export, whichever builds can serve it.
+        source = _model_source(version, variant, servable=False)
         local = _local_export(source)
         if local is None:
             print(f"Model {version} ({source.directory}) is not downloaded. Nothing to remove.")
@@ -334,6 +362,7 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
         info = HfApi().model_info(repo_id, revision=source.revision, files_metadata=True)
         files = {file.rfilename: file.size for file in info.siblings}
         filename = _select_model(files, source.directory)
+        _check_servable(filename, f"{version!r} export {filename!r}")
         required = _export_files(filename, files, dflash=source.dflash)
         if source.files is not None:
             declared = [str(PurePosixPath(source.directory) / name) for name in source.files]

@@ -1,6 +1,7 @@
 """Tag wheels containing an executable as platform-specific, without a Python ABI."""
 
 import json
+import os
 import platform
 import runpy
 import shutil
@@ -10,6 +11,7 @@ from pathlib import Path
 from setuptools import setup
 from setuptools.command.bdist_wheel import bdist_wheel
 from setuptools.command.build_py import build_py
+from setuptools.command.egg_info import egg_info
 from setuptools.command.sdist import sdist
 from setuptools.dist import Distribution
 
@@ -117,9 +119,23 @@ readme = readme.replace(
 )
 readme = readme.replace('src="img/', f'src="{repository}/raw/v{version}/img/')
 
+
+class EggInfo(egg_info):
+    def finalize_options(self):
+        # The ROCm wheel ships on GitHub Releases only, under its own local version. Like the
+        # build, only Linux reads the backend variable, and the build's environment decides
+        # over the tag an sdist saves in its setup.cfg. Source archives stay unlabelled.
+        rocm = platform.system() == "Linux" and os.environ.get("MUSE_INFERENCE_NATIVE_BACKEND") == "rocm"
+        if rocm and "sdist" not in self.distribution.commands:
+            self.tag_build = "+" + runpy.run_path(str(root / "packaging/rocm.py"))["LOCAL_VERSION"]
+        else:
+            self.tag_build = ""
+        super().finalize_options()
+
+
 setup(
     distclass=NativeDistribution,
-    cmdclass={"bdist_wheel": PlatformWheel, "build_py": BuildPy, "sdist": SourceDist},
+    cmdclass={"bdist_wheel": PlatformWheel, "build_py": BuildPy, "egg_info": EggInfo, "sdist": SourceDist},
     long_description=readme,
     long_description_content_type="text/markdown",
     project_urls={"Repository": repository, "Source": source_url, "Issues": f"{repository}/issues"},
