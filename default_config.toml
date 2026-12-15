@@ -45,6 +45,9 @@ dflash_n_draft = 7
 # Device for .ptn models: "auto" uses the GPU when one is present, else the CPU.
 native_device = "auto"
 
+# CPU threads of the native worker for .ptn models; 0 keeps the engine's default.
+native_cpu_threads = 0
+
 # DFlash for .ptn models on the CPU, where it can be slower than plain decoding.
 native_dflash_on_cpu = false
 
