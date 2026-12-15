@@ -280,26 +280,22 @@ def server_options(model: Path, settings: Settings) -> list[str]:
     return options
 
 
-#: The Mac worker runs its built-in Helion attention kernels only with this set
-#: to 1. Each app starts its worker with it set from its helion_attention setting.
-HELION_CACHE_KERNELS_ENV = "ET_MLX_ENABLE_HELION_CACHE_KERNELS"
-#: A model exported with Helion linear kernels runs them unless this is 0, and
-#: the operator's linears it carries beside them otherwise. Each app starts its
-#: worker with it set from its device_optimized_linears setting.
-HELION_LINEAR_KERNELS_ENV = "ET_MLX_ENABLE_HELION_LINEAR_KERNELS"
+# The Metal worker selects eligible kernels by GPU, model and operation shape.
+METAL_KERNEL_DEFAULTS = {
+    "ET_MLX_ENABLE_HELION_CACHE_KERNELS": "1",
+    "ET_MLX_ENABLE_HELION_LINEAR_KERNELS": "1",
+}
 
 
-def worker_environment(settings: Settings) -> dict[str, str] | None:
-    """The environment an app starts its worker with: this process's, with the
-    Helion attention and device-optimized linear settings on a Mac. None
-    (elsewhere) inherits it unchanged."""
+def metal_kernel_override_requested() -> bool:
+    return platform.system() == "Darwin" and not METAL_KERNEL_DEFAULTS.keys().isdisjoint(os.environ)
+
+
+def worker_environment() -> dict[str, str] | None:
+    """Snapshot the Mac worker's environment at app creation, preserving explicit developer overrides."""
     if platform.system() != "Darwin":
         return None
-    return {
-        **os.environ,
-        HELION_CACHE_KERNELS_ENV: "1" if settings.helion_attention else "0",
-        HELION_LINEAR_KERNELS_ENV: "1" if settings.device_optimized_linears else "0",
-    }
+    return {**METAL_KERNEL_DEFAULTS, **os.environ}
 
 
 # The HIP runtime and BLAS libraries a ROCm worker links, by its release line, as packaging/linux.py
@@ -587,7 +583,7 @@ def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_s
 
     if model.suffix == ".ptn" and not native_serving_supported():
         raise ValueError("This installation cannot serve .ptn models: its worker lacks ExecuTorch's native backend.")
-    worker_env = worker_environment(settings)
+    worker_env = worker_environment()
     if model.suffix == ".ptn" and platform.system() == "Linux":
         worker_env = use_rocm_runtime(worker_env)
         settings = resolve_native_device(settings, worker_env)

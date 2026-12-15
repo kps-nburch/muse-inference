@@ -240,9 +240,6 @@ def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_pat
     ("flags", "config"),
     [
         (["--kv-storage", "q4_gs32_zpf16"], None),
-        (["--no-helion-attention"], None),
-        (["--helion-attention"], None),
-        (["--no-device-optimized-linears"], None),
         (["--native-device", "cpu"], None),
         (["--native-dflash-on-cpu"], None),
         (["--dflash-draft", "/missing/dflash2.ptn"], None),
@@ -251,12 +248,11 @@ def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_pat
         (["--native-cpu-threads", "16"], None),
         (["--native-kv-storage", "q4_1"], None),
         ([], 'kv_storage = "q4_gs32_zpf16"\n'),
-        ([], "[backends.metal]\nhelion_attention = false\n[backends.cuda]\nhelion_attention = false\n"),
+        ([], "[backends.metal]\nkv_storage = \"q4_1\"\n[backends.cuda]\nkv_storage = \"q4_1\"\n"),
     ],
 )
 def test_requested_serving_settings_start_own_script_server(tmp_path, monkeypatch, flags, config):
-    # A running server cannot show its KV storage, Helion setting, native device or DFlash
-    # draft, so a script asking for any of them must not reuse one that may run with another.
+    # A script requesting settings the server doesn't report must start its own worker.
     from muse_inference import download, launch
 
     model = tmp_path / "selected.pte"
@@ -275,6 +271,35 @@ def test_requested_serving_settings_start_own_script_server(tmp_path, monkeypatc
         flags = [*flags, "--config", str(path)]
     assert main(["serve", *flags, str(script)]) == 0
     assert start.call_args.args[0] == model
+
+
+@pytest.mark.parametrize(("system", "override", "reuse"), [
+    ("Darwin", None, True),
+    ("Darwin", ("ET_MLX_ENABLE_HELION_CACHE_KERNELS", "0"), False),
+    ("Darwin", ("ET_MLX_ENABLE_HELION_LINEAR_KERNELS", "1"), False),
+    ("Linux", ("ET_MLX_ENABLE_HELION_LINEAR_KERNELS", "0"), True),
+])
+def test_script_reuse_with_metal_kernel_environment(tmp_path, monkeypatch, system, override, reuse):
+    from muse_inference import download, launch, runtime
+
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(runtime, "check_platform", lambda: None)
+    for key in ("ET_MLX_ENABLE_HELION_CACHE_KERNELS", "ET_MLX_ENABLE_HELION_LINEAR_KERNELS"):
+        monkeypatch.delenv(key, raising=False)
+    if override:
+        monkeypatch.setenv(*override)
+    model = tmp_path / "selected.pte"
+    model.touch()
+    script = tmp_path / "agent.py"
+    script.touch()
+    pulled = Mock(path=model, files=None)
+    pulled.model_dump.return_value = {}
+    monkeypatch.setattr(download, "default_model", lambda: pulled)
+    monkeypatch.setattr(launch, "reusable_server", lambda *a, **kw: True)
+    start = Mock(return_value=0)
+    monkeypatch.setattr(launch, "launch_script", start)
+    assert main(["serve", str(script)]) == 0
+    assert start.call_args.args[0] == (None if reuse else model)
 
 
 def test_invalid_tokenizer_flag_explains_directory_requirement(tmp_path, capsys):

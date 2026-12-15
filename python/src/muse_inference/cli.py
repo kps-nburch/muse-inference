@@ -11,7 +11,7 @@ from .resources import resource_path
 CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
 #: Settings a running server does not advertise: script mode reuses one only when none is set.
 UNADVERTISED_SETTINGS = frozenset({
-    "tokenizer", "kv_storage", "helion_attention", "device_optimized_linears", "native_device",
+    "tokenizer", "kv_storage", "native_device",
     "native_dflash_on_cpu", "dflash_draft", "native_dflash_stats", "native_dflash_max_verify_rows",
     "native_cpu_threads", "native_kv_storage",
 })
@@ -138,14 +138,6 @@ by the client on each request.""",
         help="KV storage of the full-attention layers; q4_gs32_zpf16 keeps them in 4 bits (default: the worker's, unquantized on Mac)",
     )
     command.add_argument(
-        "--helion-attention", action=argparse.BooleanOptionalAction, default=None,
-        help=f"Mac: run the built-in Helion attention kernels on Apple M-series chips (default: {default_value('helion_attention')})",
-    )
-    command.add_argument(
-        "--device-optimized-linears", action=argparse.BooleanOptionalAction, default=None,
-        help=f"Mac: run the Helion linear kernels a model was exported with (default: {default_value('device_optimized_linears')})",
-    )
-    command.add_argument(
         "--native-device",
         choices=["auto", "gpu", "cpu"],
         help=f"Device for .ptn models (default: {default_value('native_device')})",
@@ -258,13 +250,14 @@ def main(argv: list[str] | None = None) -> int:
         })
         settings = load_settings(values)
         if script is not None:
+            from .glimmer import metal_kernel_override_requested
             from .launch import launch_script, reusable_server
 
-            # A running server advertises a model ID, not which tokenizer, KV storage or
-            # Helion settings it serves with, so a request for any of them starts its own.
+            # A running server advertises its model ID, not its worker options or environment.
             if (
                 settings.model is None
                 and not values.keys() & UNADVERTISED_SETTINGS
+                and not metal_kernel_override_requested()
                 and reusable_server(settings, expected_id=values.get("model_id"))
             ):
                 return launch_script(None, settings, script, script_args)

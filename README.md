@@ -84,6 +84,16 @@ From the repository root, install the package and build the native worker. Sourc
 pip install -e .
 ```
 
+**Testing Metal kernel dispatch.** `serve` enables built-in Helion attention and any optimized linears shipped in the `.pte`; the worker uses them only on supported hardware and operation shapes. No rebuild or re-export is needed to compare the two paths on the same kernel-enabled `.pte`.
+
+For example, to test a solo `.pte` with ordinary linears while keeping attention optimized:
+
+```sh
+ET_MLX_ENABLE_HELION_LINEAR_KERNELS=0 muse-inference serve --model /path/to/model.pte --no-dflash
+```
+
+For the attention fallback instead, use `ET_MLX_ENABLE_HELION_CACHE_KERNELS=0`. Each override is independent: unset or `1` enables the optimized path where available. Stop the worker and launch a fresh one for each comparison, keeping `--kv-storage` unchanged. These developer overrides replace the old `helion_attention` and `device_optimized_linears` TOML keys and their `serve` flags; remove those keys from older config files.
+
 </details>
 
 ## Use it

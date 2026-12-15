@@ -50,17 +50,6 @@ dflash_n_draft = 7
 [backends.metal]
 dflash = true
 
-# Helion attention kernels: the worker has them built in for Apple M-series chips
-# and runs them in place of MLX's attention where they apply. false keeps MLX's
-# attention everywhere.
-helion_attention = true
-
-# Device-optimized linears (Helion linear kernels): a model exported with them
-# (for one chip, e.g. the Apple M5 Max) runs them there in place of the 8da4w
-# linears, which it carries beside them. false runs those linears everywhere.
-# Models without them ignore it.
-device_optimized_linears = true
-
 # KV storage of the full-attention layers (the windowed layers stay unquantized):
 # "q4_gs32_zpf16" keeps them in 4 bits, about a third of the memory, and on Apple
 # M-series chips runs the 4-bit Helion attention kernels. Unset keeps them
