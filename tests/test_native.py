@@ -1,5 +1,6 @@
 """Serve .ptn models through the native worker backend."""
 import platform
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -386,6 +387,24 @@ def test_installed_backend_reads_the_wheel_provenance(tmp_path, monkeypatch, pro
     assert resources.installed_backend() == backend
 
 
+@pytest.mark.parametrize(("provenance", "version"), [
+    ('{"backend": "rocm", "rocm_version": "6.4"}', "6.4"),
+    ('{"backend": "cuda"}', None),
+    ('{"backend": "rocm", "rocm_version": 10}', None),
+    ("not json", None),
+    (None, None),
+])
+def test_installed_rocm_version_reads_the_wheel_provenance(tmp_path, monkeypatch, provenance, version):
+    from muse_inference import resources
+
+    package = tmp_path / "muse_inference"
+    (package / "_vendor").mkdir(parents=True)
+    if provenance is not None:
+        (package / "_vendor/provenance.json").write_text(provenance)
+    monkeypatch.setattr(resources, "__file__", str(package / "resources.py"))
+    assert resources.installed_rocm_version() == version
+
+
 def test_launcher_help_is_read_without_color(monkeypatch):
     import os
     import sys
@@ -434,3 +453,341 @@ def test_an_explicit_draft_must_be_a_ptn(ptn_with_draft, tmp_path, monkeypatch):
     draft.write_bytes(b"draft")
     with pytest.raises(ValueError, match="A DFlash draft is a .ptn package"):
         glimmer.server_options(ptn_with_draft, load_settings({"dflash": True, "dflash_draft": str(draft)}))
+
+
+ROCM_6, ROCM_7 = glimmer.ROCM_RUNTIME_LIBRARIES["6"], glimmer.ROCM_RUNTIME_LIBRARIES["7"]
+CORE = ("_rocm_sdk_core/lib/libamdhip64.so.7",)
+BLAS = ("_rocm_sdk_libraries/lib/libhipblas.so.3", "_rocm_sdk_libraries/lib/librocblas.so.5")
+
+
+@pytest.fixture
+def rocm(tmp_path, monkeypatch):
+    """Runtime wheels in this environment's site-packages or the user site, and system ROCm trees."""
+    import sys
+    import sysconfig
+
+    def wheel(name, *files, site="site", version="10.0.0"):
+        site = tmp_path / site
+        info = site / f"{name.replace('-', '_')}-{version}.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+        for file in files:
+            (site / file).parent.mkdir(parents=True, exist_ok=True)
+            (site / file).write_bytes(b"elf")
+        (info / "RECORD").write_text("".join(f"{file},,\n" for file in files))
+        return site
+
+    def system(root, names=ROCM_7, version="10.0.0-26", record="info"):
+        path = tmp_path / root / "lib"
+        path.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (path / name).write_bytes(b"elf")
+        if record == "info":
+            (path.parent / ".info").mkdir(exist_ok=True)
+            (path.parent / ".info/version").write_text(f"{version}\n")
+        elif record == "header":
+            (path.parent / "include/rocm-core").mkdir(parents=True, exist_ok=True)
+            major, minor, patch = (version.split("-")[0].split(".") + ["0", "0"])[:3]
+            (path.parent / "include/rocm-core/rocm_version.h").write_text(
+                f"#ifndef ROCM_VERSION_H\n#define ROCM_VERSION_MAJOR   {major}\n#define ROCM_VERSION_MINOR   {minor}\n"
+                f"#define ROCM_VERSION_PATCH   {patch}\n#endif\n")
+        return path
+
+    monkeypatch.delenv("ROCM_PATH", raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/existing/lib")
+    monkeypatch.setattr(sys, "path", [str(tmp_path / "site"), str(tmp_path / "user-site"), sysconfig.get_path("stdlib")])
+    monkeypatch.setattr(glimmer, "DEFAULT_ROCM", tmp_path / "opt-rocm")
+    monkeypatch.setattr(glimmer, "installed_rocm_version", lambda: "10.0")
+    return SimpleNamespace(wheel=wheel, system=system)
+
+
+def worker_path(env=None):
+    """LD_LIBRARY_PATH in the environment serve gives the worker; its own stays unchanged."""
+    before = dict(glimmer.os.environ)
+    env = glimmer.use_rocm_runtime(env)
+    assert dict(glimmer.os.environ) == before
+    return (glimmer.os.environ if env is None else env)["LD_LIBRARY_PATH"]
+
+
+def test_runtime_wheels_in_this_environment_go_first(rocm, monkeypatch, capsys):
+    site = rocm.wheel("rocm-sdk-core", *CORE)
+    rocm.wheel("rocm-sdk-libraries", *BLAS)
+    monkeypatch.setenv("ROCM_PATH", str(rocm.system("system").parent))
+    core, libraries = site / "_rocm_sdk_core/lib", site / "_rocm_sdk_libraries/lib"
+    assert worker_path() == f"{core}:{libraries}:/existing/lib"
+    assert capsys.readouterr().err == f"ROCm runtime: {core}, {libraries}\n"
+
+
+@pytest.mark.parametrize("layout", ["architecture wheel", "user site"])
+def test_runtime_wheels_are_found_from_their_installed_files(rocm, monkeypatch, layout):
+    if layout == "architecture wheel":
+        # AMD's gfx1151 wheels hold the BLAS libraries in a directory named for the architecture.
+        site = rocm.wheel("rocm-sdk-core", *CORE)
+        rocm.wheel("rocm-sdk-libraries-gfx1151", *(file.replace("libraries/", "libraries_gfx1151/") for file in BLAS))
+        libraries = site / "_rocm_sdk_libraries_gfx1151/lib"
+    else:
+        site = rocm.wheel("rocm-sdk-core", *CORE, site="user-site")
+        rocm.wheel("rocm-sdk-libraries", *BLAS, site="user-site")
+        libraries = site / "_rocm_sdk_libraries/lib"
+    monkeypatch.setenv("ROCM_PATH", str(rocm.system("system").parent))
+    assert worker_path() == f"{site / '_rocm_sdk_core/lib'}:{libraries}:/existing/lib"
+
+
+@pytest.mark.parametrize("wheels", ["core only", "no BLAS libraries", "another package's copy"])
+def test_incomplete_runtime_wheels_fall_back_to_a_system_rocm(rocm, monkeypatch, wheels):
+    if wheels == "another package's copy":
+        rocm.wheel("torch", *(f"torch/lib/{name}" for name in ROCM_7))
+    else:
+        rocm.wheel("rocm-sdk-core", *CORE)
+    if wheels == "no BLAS libraries":
+        rocm.wheel("rocm-sdk-libraries", "_rocm_sdk_libraries/lib/LICENSE")
+    system = rocm.system("system")
+    monkeypatch.setenv("ROCM_PATH", str(system.parent))
+    assert worker_path() == f"{system}:/existing/lib"
+
+
+@pytest.mark.parametrize("variable", [True, False])
+def test_system_rocm_is_used_without_the_runtime_wheels(rocm, monkeypatch, variable):
+    if variable:
+        system = rocm.system("system")
+        monkeypatch.setenv("ROCM_PATH", str(system.parent))
+        monkeypatch.setattr(glimmer, "DEFAULT_ROCM", system.parent.parent / "absent")
+    else:
+        system = rocm.system("opt-rocm")
+        monkeypatch.setenv("ROCM_PATH", str(rocm.system("without-blas", names=ROCM_7[:1]).parent))
+    assert worker_path() == f"{system}:/existing/lib"
+
+
+def test_an_older_rocm_is_left_alone(rocm, capsys):
+    rocm.system("opt-rocm", names=ROCM_6)
+    assert worker_path() == "/existing/lib"
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(("worker", "chosen"), [("6.4", "system"), ("7.1", "wheels"), ("10.0", "wheels")])
+def test_the_runtime_has_the_sonames_of_the_workers_rocm_release(rocm, monkeypatch, worker, chosen):
+    # The runtime wheels of the worker's release (7.x sonames for 7 and 10), and a ROCm 6.4 under $ROCM_PATH.
+    version = "7.1.0" if worker == "7.1" else "10.0.0"
+    site = rocm.wheel("rocm-sdk-core", *CORE, version=version)
+    rocm.wheel("rocm-sdk-libraries", *BLAS, version=version)
+    system = rocm.system("rocm-6.4", names=ROCM_6, version="6.4.1-120")
+    monkeypatch.setenv("ROCM_PATH", str(system.parent))
+    monkeypatch.setattr(glimmer, "installed_rocm_version", lambda: worker)
+    wheels = f"{site / '_rocm_sdk_core/lib'}:{site / '_rocm_sdk_libraries/lib'}"
+    assert worker_path() == f"{wheels if chosen == 'wheels' else system}:/existing/lib"
+
+
+@pytest.mark.parametrize("worker", ["6.4", "9.0", None], ids=["6.4 worker", "unknown release", "not a ROCm wheel"])
+def test_a_worker_without_its_rocm_runtime_here_is_left_alone(rocm, capsys, monkeypatch, worker):
+    # Only the 7.x runtime, in the wheels and in /opt/rocm.
+    rocm.wheel("rocm-sdk-core", *CORE)
+    rocm.wheel("rocm-sdk-libraries", *BLAS)
+    rocm.system("opt-rocm")
+    monkeypatch.setattr(glimmer, "installed_rocm_version", lambda: worker)
+    assert worker_path() == "/existing/lib"
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("fallback", ["system", "none"])
+def test_runtime_wheels_of_another_rocm_release_are_not_used(rocm, monkeypatch, capsys, fallback):
+    # ROCm 7.x wheels have the sonames of a ROCm 10.0 worker's libraries, but are not its runtime.
+    rocm.wheel("rocm-sdk-core", *CORE, version="7.2.0")
+    rocm.wheel("rocm-sdk-libraries", *BLAS, version="7.2.0rc1")
+    if fallback == "system":
+        system = rocm.system("system")
+        monkeypatch.setenv("ROCM_PATH", str(system.parent))
+        assert worker_path() == f"{system}:/existing/lib"
+    else:
+        assert worker_path() == "/existing/lib"
+        assert capsys.readouterr().err == ""
+
+
+def test_runtime_wheels_of_the_workers_release_are_used_beside_another_releases(rocm):
+    rocm.wheel("rocm-sdk-core", *CORE, site="user-site", version="7.2.0")
+    rocm.wheel("rocm-sdk-libraries", *BLAS, site="user-site", version="7.2.0")
+    site = rocm.wheel("rocm-sdk-core", *CORE)
+    rocm.wheel("rocm-sdk-libraries", *BLAS)
+    assert worker_path() == f"{site / '_rocm_sdk_core/lib'}:{site / '_rocm_sdk_libraries/lib'}:/existing/lib"
+
+
+@pytest.mark.parametrize("wheel", ["rocm-sdk-core", "rocm-sdk-libraries"])
+def test_runtime_wheels_mixing_rocm_releases_are_not_used(rocm, monkeypatch, wheel):
+    for name, files in (("rocm-sdk-core", CORE), ("rocm-sdk-libraries", BLAS)):
+        rocm.wheel(name, *files, version="7.2.0" if name == wheel else "10.0.0")
+    system = rocm.system("opt-rocm")
+    assert worker_path() == f"{system}:/existing/lib"
+
+
+@pytest.mark.parametrize(("record", "version"), [
+    ("info", "7.2.0-42"), ("header", "7.2.0"), (None, None), ("info", "unknown"),
+], ids=["7.x version file", "7.x version header", "no version", "unparsable version"])
+def test_a_system_rocm_of_another_or_unknown_release_is_not_used(rocm, monkeypatch, capsys, record, version):
+    # A ROCm 7.x tree (or one that does not say) under $ROCM_PATH, for a ROCm 10.0 worker.
+    monkeypatch.setenv("ROCM_PATH", str(rocm.system("system", version=version, record=record).parent))
+    assert worker_path() == "/existing/lib"
+    assert capsys.readouterr().err == ""
+    # The next root of the worker's release is used instead.
+    system = rocm.system("opt-rocm")
+    assert worker_path() == f"{system}:/existing/lib"
+
+
+@pytest.mark.parametrize(("worker", "version", "names"), [
+    ("10.0", "10.0.0", ROCM_7), ("10.1", "10.0.1", ROCM_7), ("7.1", "7.1.1", ROCM_7), ("6.4", "6.4.3", ROCM_6),
+])
+@pytest.mark.parametrize("record", ["info", "header"])
+def test_a_system_rocm_of_the_workers_release_is_used(rocm, monkeypatch, worker, version, names, record):
+    monkeypatch.setattr(glimmer, "installed_rocm_version", lambda: worker)
+    system = rocm.system("system", names=names, version=version, record=record)
+    monkeypatch.setenv("ROCM_PATH", str(system.parent))
+    assert worker_path() == f"{system}:/existing/lib"
+
+
+def test_the_version_header_names_a_system_rocms_release(rocm, monkeypatch):
+    # The header wins over a stale .info/version.
+    system = rocm.system("system", version="7.2.0-1")
+    rocm.system("system", version="10.0.0", record="header")
+    monkeypatch.setenv("ROCM_PATH", str(system.parent))
+    assert worker_path() == f"{system}:/existing/lib"
+
+
+def test_runtime_sonames_match_the_packaging():
+    import runpy
+    from pathlib import Path
+
+    linux = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/linux.py"))
+    assert glimmer.ROCM_SONAMES == linux["ROCM_SONAMES"]
+    assert {line: set(names) for line, names in glimmer.ROCM_RUNTIME_LIBRARIES.items()} == linux["ROCM_RUNTIME_LIBRARIES"]
+
+
+@pytest.mark.parametrize("host", ["nothing", "empty ROCM_PATH", "core wheel only"])
+def test_a_host_without_the_rocm_runtime_is_left_alone(rocm, monkeypatch, capsys, host):
+    # A CPU-only host: no complete runtime in the wheels, $ROCM_PATH or /opt/rocm.
+    if host == "empty ROCM_PATH":
+        monkeypatch.setenv("ROCM_PATH", str(rocm.system("system", names=()).parent))
+    if host == "core wheel only":
+        rocm.wheel("rocm-sdk-core", *CORE)
+    assert worker_path() == "/existing/lib"
+    assert capsys.readouterr().err == ""
+
+
+def test_the_runtime_goes_first_as_one_group(rocm, monkeypatch, capsys):
+    # Adding only the missing BLAS directory would put the system's HIP before the wheels' own.
+    site = rocm.wheel("rocm-sdk-core", *CORE)
+    rocm.wheel("rocm-sdk-libraries", *BLAS)
+    core, libraries = site / "_rocm_sdk_core/lib", site / "_rocm_sdk_libraries/lib"
+    system = rocm.system("system")
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"{system}:{core}")
+    assert worker_path() == f"{core}:{libraries}:{system}"
+    assert capsys.readouterr().err == f"ROCm runtime: {core}, {libraries}\n"
+
+
+def test_the_runtime_goes_on_a_copy_of_the_given_environment(rocm):
+    site = rocm.wheel("rocm-sdk-core", *CORE)
+    rocm.wheel("rocm-sdk-libraries", *BLAS)
+    given = {"LD_LIBRARY_PATH": "/given/lib", "OTHER": "1"}
+    env = glimmer.use_rocm_runtime(given)
+    assert env == {"LD_LIBRARY_PATH": f"{site / '_rocm_sdk_core/lib'}:{site / '_rocm_sdk_libraries/lib'}:/given/lib", "OTHER": "1"}
+    assert given == {"LD_LIBRARY_PATH": "/given/lib", "OTHER": "1"}
+    assert glimmer.use_rocm_runtime(env) is env
+
+
+@pytest.mark.parametrize("launch", ["starts", "fails"])
+def test_only_the_worker_gets_the_rocm_runtime(rocm, tmp_path, monkeypatch, launch):
+    import sys
+    import types
+
+    site = rocm.wheel("rocm-sdk-core", *CORE)
+    rocm.wheel("rocm-sdk-libraries", *BLAS)
+    launched = []
+
+    def parse(argv):
+        if launch == "fails":
+            raise SystemExit(2)
+        return SimpleNamespace(hf_tokenizer=str(glimmer.resource_path("tokenizers/glimmer_1_0")))
+
+    vendor, muse = types.ModuleType("muse_inference._vendor"), types.ModuleType("muse_inference._vendor.glimmer")
+    launcher = types.ModuleType("muse_inference._vendor.glimmer.serve_batching")
+    launcher._parse_args = parse
+    launcher.build_app_from_args = lambda args, **kwargs: launched.append(kwargs["worker_env"])
+    vendor.glimmer, muse.serve_batching = muse, launcher
+    for module in (vendor, muse, launcher):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(glimmer.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(glimmer, "server_options", lambda model, settings: [])
+    monkeypatch.setattr(glimmer, "native_serving_supported", lambda: True)
+    before = dict(glimmer.os.environ)
+    settings = load_settings({"native_device": "cpu"})
+    if launch == "fails":
+        with pytest.raises(SystemExit):
+            glimmer.build_app(tmp_path / "glimmer.ptn", settings, api_dialect="openai", evict_idle_sessions=False)
+    else:
+        glimmer.build_app(tmp_path / "glimmer.ptn", settings, api_dialect="openai", evict_idle_sessions=False)
+        (env,) = launched
+        assert env["LD_LIBRARY_PATH"] == f"{site / '_rocm_sdk_core/lib'}:{site / '_rocm_sdk_libraries/lib'}:/existing/lib"
+    assert dict(glimmer.os.environ) == before
+
+
+@pytest.mark.parametrize("order", ["core first", "libraries first", "repeated"])
+def test_runtime_already_leading_the_loader_path_is_not_added_twice(rocm, monkeypatch, capsys, order):
+    site = rocm.wheel("rocm-sdk-core", *CORE)
+    rocm.wheel("rocm-sdk-libraries", *BLAS)
+    core, libraries = site / "_rocm_sdk_core/lib", site / "_rocm_sdk_libraries/lib"
+    leading = {"core first": f"{core}:{libraries}", "libraries first": f"{libraries}:{core}",
+               "repeated": f"{libraries}:{libraries}:{core}"}[order]
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"{leading}:/existing/lib:{core}")
+    assert worker_path() == f"{leading}:/existing/lib:{core}"
+    assert capsys.readouterr().err == ""
+    given = {"LD_LIBRARY_PATH": f"{leading}:/given/lib"}
+    assert glimmer.use_rocm_runtime(given) is given
+
+
+@pytest.mark.parametrize("given", [False, True], ids=["this environment", "given environment"])
+def test_runtime_later_on_the_loader_path_moves_first(rocm, monkeypatch, capsys, given):
+    # An earlier directory's libraries of the same names would load instead of the runtime's.
+    site = rocm.wheel("rocm-sdk-core", *CORE)
+    rocm.wheel("rocm-sdk-libraries", *BLAS)
+    core, libraries = site / "_rocm_sdk_core/lib", site / "_rocm_sdk_libraries/lib"
+    other = rocm.system("other")
+    path = f"{other}:{libraries}:/existing/lib:{core}"
+    if given:
+        env = {"LD_LIBRARY_PATH": path, "OTHER": "1"}
+        assert glimmer.use_rocm_runtime(env) == {"LD_LIBRARY_PATH": f"{core}:{libraries}:{other}:/existing/lib", "OTHER": "1"}
+        assert env == {"LD_LIBRARY_PATH": path, "OTHER": "1"}
+    else:
+        monkeypatch.setenv("LD_LIBRARY_PATH", path)
+        assert worker_path() == f"{core}:{libraries}:{other}:/existing/lib"
+    assert capsys.readouterr().err == f"ROCm runtime: {core}, {libraries}\n"
+
+
+def test_a_system_runtime_after_another_directory_moves_first(rocm, monkeypatch):
+    # B/lib before the selected A/lib: A/lib:B/lib.
+    selected, other = rocm.system("A"), rocm.system("B")
+    monkeypatch.setenv("ROCM_PATH", str(selected.parent))
+    assert worker_path({"LD_LIBRARY_PATH": f"{other}:{selected}"}) == f"{selected}:{other}"
+
+
+@pytest.mark.parametrize(("name", "system", "called"), [("glimmer.ptn", "Linux", True), ("model.pte", "Linux", False), ("glimmer.ptn", "Darwin", False)])
+def test_only_linux_ptn_serving_looks_for_rocm(tmp_path, monkeypatch, name, system, called):
+    import sys
+    import types
+
+    class Stop(Exception):
+        pass
+
+    def parse(argv):
+        raise Stop
+
+    vendor, muse = types.ModuleType("muse_inference._vendor"), types.ModuleType("muse_inference._vendor.glimmer")
+    launcher = types.ModuleType("muse_inference._vendor.glimmer.serve_batching")
+    launcher._parse_args = parse
+    vendor.glimmer, muse.serve_batching = muse, launcher
+    for module in (vendor, muse, launcher):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(glimmer.platform, "system", lambda: system)
+    monkeypatch.setattr(glimmer, "server_options", lambda model, settings: [])
+    monkeypatch.setattr(glimmer, "native_serving_supported", lambda: True)
+    runtime_lookup = Mock()
+    monkeypatch.setattr(glimmer, "use_rocm_runtime", runtime_lookup)
+    with pytest.raises(Stop):
+        glimmer.build_app(tmp_path / name, load_settings({}), api_dialect="openai", evict_idle_sessions=False)
+    assert runtime_lookup.called is called

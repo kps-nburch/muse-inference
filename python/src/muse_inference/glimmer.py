@@ -9,12 +9,14 @@ import os
 import platform
 import re
 import sys
+from importlib import metadata
 from pathlib import Path
+from typing import NamedTuple
 
 from ._pte import has_vision_encoder
 from .catalog import DFLASH_DRAFTS
 from .config import Settings
-from .resources import installed_backend, native_dir, resource_path
+from .resources import installed_backend, installed_rocm_version, native_dir, resource_path
 
 
 def supports_images(model: Path) -> bool:
@@ -226,12 +228,122 @@ def worker_environment(settings: Settings) -> dict[str, str] | None:
     }
 
 
+# The HIP runtime and BLAS libraries a ROCm worker links, by its release line, as packaging/linux.py
+# builds the wheel against them; ROCm 10.0 keeps the 7.x sonames.
+ROCM_RUNTIME_LIBRARIES = {
+    "6": ("libamdhip64.so.6", "libhipblas.so.2", "librocblas.so.4"),
+    "7": ("libamdhip64.so.7", "libhipblas.so.3", "librocblas.so.5"),
+}
+ROCM_SONAMES = {"6": "6", "7": "7", "10": "7"}
+DEFAULT_ROCM = Path("/opt/rocm")
+
+
+class RocmRuntime(NamedTuple):
+    libraries: dict[str, Path]  # the directory of each library the worker links
+    wheels: bool  # AMD's runtime wheels, not a system ROCm
+
+
+def _release(version: str | None) -> str | None:
+    """A ROCm version's release line, its major version ("10.0.0" -> "10"); None if it has none."""
+    match = re.match(r"\s*(\d+)", version or "")
+    return str(int(match.group(1))) if match else None
+
+
+def _wheel_libraries(names: tuple[str, ...], release: str) -> dict[str, Path]:
+    """Where AMD's runtime wheels (rocm-sdk-*) of a ROCm release hold these libraries, from their
+    installed file lists.
+
+    Every distribution on sys.path counts, user-site installs included; the first to list a
+    library wins, as for imports. Wheels of another release, whose libraries can have the same
+    names (ROCm 7 and 10), or of no release a version shows, do not count."""
+    found: dict[str, Path] = {}
+    for distribution in metadata.distributions():
+        if not re.sub(r"[-_.]+", "-", distribution.metadata.get("Name") or "").lower().startswith("rocm-sdk-"):
+            continue
+        if _release(distribution.version) != release:
+            continue
+        for file in distribution.files or ():
+            if file.name in names and file.name not in found and (path := Path(distribution.locate_file(file))).is_file():
+                found[file.name] = path.parent
+    return found
+
+
+def rocm_runtime_libraries() -> tuple[str, ...]:
+    """The ROCm libraries the packaged worker links, by its wheel's rocm_version; empty if unknown."""
+    version = installed_rocm_version()
+    line = ROCM_SONAMES.get(version.split(".")[0]) if version else None
+    return ROCM_RUNTIME_LIBRARIES[line] if line else ()
+
+
+def system_rocm_release(root: Path) -> str | None:
+    """The release line of the ROCm installed at root, from rocm-core's version header, else its
+    .info/version; None if neither shows one."""
+    try:
+        header = (root / "include/rocm-core/rocm_version.h").read_text(errors="replace")
+    except OSError:
+        header = ""
+    if match := re.search(r"^\s*#\s*define\s+ROCM_VERSION_MAJOR\s+(\d+)\b", header, re.MULTILINE):
+        return str(int(match.group(1)))
+    try:
+        return _release((root / ".info/version").read_text(errors="replace"))
+    except OSError:
+        return None
+
+
+def rocm_runtime() -> RocmRuntime | None:
+    """The ROCm runtime for the native worker: AMD's runtime wheels if they supply every library it
+    links, else the lib directory of $ROCM_PATH or /opt/rocm that does; None if neither does, or
+    for a worker of no ROCm release this knows. Either must be of the worker's ROCm release, as
+    ROCm 7 and 10 share library names."""
+    names = rocm_runtime_libraries()
+    if not names:
+        return None
+    release = _release(installed_rocm_version())
+    wheels = _wheel_libraries(names, release)
+    if len(wheels) == len(names):
+        return RocmRuntime({name: wheels[name] for name in names}, wheels=True)
+    roots = [Path(root) for root in (os.environ.get("ROCM_PATH"),) if root] + [DEFAULT_ROCM]
+    for root in roots:
+        if all((root / "lib" / name).is_file() for name in names) and system_rocm_release(root) == release:
+            return RocmRuntime(dict.fromkeys(names, root / "lib"), wheels=False)
+    return None
+
+
+def rocm_library_dirs() -> list[Path]:
+    """The ROCm runtime's library directories, the HIP runtime's first; empty without one."""
+    runtime = rocm_runtime()
+    return list(dict.fromkeys(runtime.libraries.values())) if runtime else []
+
+
+def use_rocm_runtime(env: dict[str, str] | None) -> dict[str, str] | None:
+    """The native worker's environment env (None: this process's) with the ROCm runtime first on
+    LD_LIBRARY_PATH unless it already leads there, else env itself; this process's is unchanged."""
+    base = os.environ if env is None else env
+    paths = [entry for entry in base.get("LD_LIBRARY_PATH", "").split(os.pathsep) if entry]
+    libraries = rocm_library_dirs()
+    selected = {library.resolve() for library in libraries}
+    leading = set()
+    for entry in paths:
+        if Path(entry).resolve() not in selected:
+            break
+        leading.add(Path(entry).resolve())
+    if leading == selected:
+        return env
+    # The whole runtime goes first, so the worker never loads one install's HIP beside another's BLAS,
+    # nor an earlier directory's copy of its libraries.
+    rest = [entry for entry in paths if Path(entry).resolve() not in selected]
+    print(f"ROCm runtime: {', '.join(map(str, libraries))}", file=sys.stderr)
+    return {**base, "LD_LIBRARY_PATH": os.pathsep.join([*map(str, libraries), *rest])}
+
+
 def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_sessions: bool):
     from ._vendor.glimmer import serve_batching as serving
 
     if model.suffix == ".ptn" and not native_serving_supported():
         raise ValueError("This installation cannot serve .ptn models: its worker lacks ExecuTorch's native backend.")
     worker_env = worker_environment(settings)
+    if model.suffix == ".ptn" and platform.system() == "Linux":
+        worker_env = use_rocm_runtime(worker_env)
     options = [*server_options(model, settings), "--api-dialect", api_dialect]
     if evict_idle_sessions:
         options.append("--evict-idle-sessions")
