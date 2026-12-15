@@ -48,6 +48,10 @@ native_device = "auto"
 # DFlash for .ptn models on the CPU, where it can be slower than plain decoding.
 native_dflash_on_cpu = false
 
+# Diagnostic for .ptn models with DFlash: the worker logs each generation's
+# draft tokens proposed and accepted, its verify steps and running totals.
+native_dflash_stats = false
+
 # DFlash or DFlash2 draft .ptn for a .ptn model. Without it, serve looks for
 # dflash.ptn or dflash2.ptn next to the model. Setting it turns DFlash on.
 # dflash_draft = "/absolute/path/to/dflash.ptn"

@@ -62,6 +62,9 @@ def serve(model, settings, listener=None, *, api_dialect="openai", evict_idle_se
         time.sleep(60)
     time.sleep(0.15)
     print("Model HUD output", flush=True)
+    if settings.native_dflash_stats:
+        print("speculative stats: session 1 greedy proposed 14 accepted 9 verifies 2; totals proposed 14 accepted 9 verifies 2",
+              file=sys.stderr, flush=True)
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path == "/crash":
@@ -283,6 +286,20 @@ def test_script_runs_on_configured_endpoint_and_returns_its_exit_code(run_launch
         assert proc.returncode == 13, err
         assert out.strip() == url
         assert "Server ready. Launching" in err
+
+
+@pytest.mark.parametrize("stats", [False, True], ids=["quiet", "dflash-stats"])
+def test_script_mode_shows_the_dflash_stats_it_was_asked_for(run_launch, tmp_path, stats):
+    script = tmp_path / "measure.py"
+    script.write_text("print('done')\n")
+    flags = ["--native-dflash-stats"] if stats else []
+    with run_launch(target_args=[*flags, script.name]) as (proc, _):
+        out, err = proc.communicate(timeout=10)
+        assert proc.returncode == 0, err
+        assert out.strip() == "done"
+        assert ("totals proposed 14 accepted 9 verifies 2" in err) is stats
+        # The rest of a successful server's log stays quiet.
+        assert "Model HUD output" not in err
 
 
 def test_positional_opencode_launch(run_launch):

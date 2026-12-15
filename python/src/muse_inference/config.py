@@ -35,6 +35,7 @@ class Settings(BaseModel):
     native_device: Literal["auto", "gpu", "cpu"]
     native_dflash_on_cpu: bool
     dflash_draft: str | None = None
+    native_dflash_stats: bool = False
 
 
 def _read_config(path: Path) -> dict:
