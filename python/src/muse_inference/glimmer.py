@@ -66,10 +66,20 @@ def native_device(settings: Settings) -> str:
 
 
 def native_options(settings: Settings, device: str) -> list[str]:
-    # The launcher picks the KV cache type per device: F16 on a GPU, F32 on the CPU.
+    # Unquantized KV is the launcher's own choice per device: F16 on a GPU, F32 on the CPU.
     options = ["--native-device", device]
     if settings.native_cpu_threads:
         options.extend(["--native-cpu-threads", str(settings.native_cpu_threads)])
+    if settings.native_kv_storage == "q4_1":
+        supported = native_kv_q4_1_supported()
+        if supported is not True:
+            reason = ("refuses --kv-storage for the native backend" if supported is False
+                      else "could not be checked for --kv-storage with the native backend")
+            raise ValueError(
+                "--native-kv-storage q4_1 needs an ExecuTorch launcher that stores a .ptn model's KV cache in Q4_1; "
+                f"this installation's launcher {reason}."
+            )
+        options.extend(["--kv-storage", "q4_1"])
     return options
 
 
@@ -156,6 +166,59 @@ def native_dflash_options(model: Path, settings: Settings, device: str) -> list[
     if settings.native_dflash_stats:
         options.append("--dflash-stats")
     return options
+
+
+def _launcher_refusal(*options: str) -> str | None:
+    """The packaged launcher's argument error for a native .ptn command line with these options.
+
+    The paths are placeholders: the launcher checks option combinations before any path, so a later
+    path error still shows the options were accepted. None means the probe could not run, which callers
+    count as a refusal.
+    """
+    try:
+        from ._vendor.glimmer import serve_batching
+
+        parse = serve_batching._parse_args
+    except (ImportError, AttributeError):
+        return None
+    absent = "/nonexistent/muse-inference-probe"
+    probe = ["--worker-bin", absent, "--model-path", f"{absent}.ptn", "--tokenizer-path", f"{absent}.json",
+             "--hf-tokenizer", absent, "--max-context", "4096", "--backend", "native", *options]
+    errors = io.StringIO()
+    try:
+        with _uncolored(), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+            parse(probe)
+    except SystemExit:
+        pass
+    except Exception:  # A probe that cannot run is not an accept.
+        return None
+    # Only the error line: the usage printed before it names every option.
+    return "\n".join(line for line in errors.getvalue().splitlines() if "error:" in line)
+
+
+# What a probe that reached the launcher's path checks can complain about: its placeholder paths.
+PROBE_PATH_OPTIONS = ("--worker-bin", "--model-path", "--tokenizer-path", "--hf-tokenizer")
+
+
+def _launcher_accepts(*options: str) -> bool | None:
+    """True if the launcher parses a native command line with these options up to its path checks, False if its
+    error names the first option, None if the probe cannot tell: it did not run, or stopped for another reason."""
+    errors = _launcher_refusal(*options)
+    if errors is None:
+        return None
+    if options and options[0] in errors:
+        return False
+    if not errors or any(name in errors for name in PROBE_PATH_OPTIONS):
+        return True
+    return None
+
+
+@functools.cache
+def native_kv_q4_1_supported() -> bool | None:
+    """Whether the packaged launcher stores a .ptn model's KV cache in Q4_1: launchers without native Q4_1 KV
+    refuse --kv-storage for the native backend, later ones accept it. None when the launcher could not be
+    checked, which serve treats as unsupported."""
+    return _launcher_accepts("--kv-storage", "q4_1")
 
 
 def server_options(model: Path, settings: Settings) -> list[str]:

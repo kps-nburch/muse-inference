@@ -48,6 +48,11 @@ native_device = "auto"
 # CPU threads of the native worker for .ptn models; 0 keeps the engine's default.
 native_cpu_threads = 0
 
+# KV cache of .ptn models. "fp16" is unquantized: F16 on a GPU (F32 on the CPU).
+# "q4_1" packs the full-attention layers' keys and values in Q4_1 and needs an
+# ExecuTorch launcher that accepts --kv-storage q4_1 for the native backend.
+native_kv_storage = "fp16"
+
 # DFlash for .ptn models on the CPU, where it can be slower than plain decoding.
 native_dflash_on_cpu = false
 
