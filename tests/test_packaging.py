@@ -3,6 +3,7 @@
 import importlib.util
 import os
 import platform
+import re
 import runpy
 import shutil
 import subprocess
@@ -628,3 +629,16 @@ def test_install_check_ignores_a_local_catalog(tmp_path, monkeypatch):
     env = check["install_environment"](tmp_path / "venv", tmp_path)
     assert "MUSE_INFERENCE_CATALOG" not in env and "PYTHONPATH" not in env
     assert env["PATH"] == str(tmp_path / "venv/bin")
+
+
+def test_the_package_description_links_resolve_outside_the_repository(tmp_path):
+    pytest.importorskip("setuptools")
+    root = Path(__file__).resolve().parents[1]
+    env = {key: value for key, value in os.environ.items() if key != "MUSE_INFERENCE_NATIVE_BACKEND"}
+    script = ("import runpy, sys; sys.argv = ['setup.py', '-q', 'egg_info', '--egg-base', sys.argv[1]]; "
+              "runpy.run_path('setup.py', run_name='__main__')")
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], cwd=root, env=env, check=True, capture_output=True)
+    description = Parser().parsestr(next(tmp_path.glob("*.egg-info/PKG-INFO")).read_text()).get_payload()
+    # Every Markdown link and image source is absolute or an in-page anchor, as PyPI shows the text alone.
+    targets = re.findall(r"\]\(([^)\s]+)\)", description) + re.findall(r'src="([^"]+)"', description)
+    assert targets and not [t for t in targets if not t.startswith(("https://", "http://", "#"))]

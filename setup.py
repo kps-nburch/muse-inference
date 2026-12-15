@@ -118,6 +118,7 @@ readme = readme.replace(
     "(default_config.toml)", f"({repository}/blob/v{version}/default_config.toml)"
 )
 readme = readme.replace('src="img/', f'src="{repository}/raw/v{version}/img/')
+readme = readme.replace("](docs/", f"]({repository}/blob/v{version}/docs/")
 
 
 class EggInfo(egg_info):
