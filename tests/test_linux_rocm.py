@@ -156,6 +156,30 @@ def test_unknown_host_compiler_is_refused(build, rocm, libzip, tmp_path, monkeyp
         build["rocm_options"](build["rocm_toolchain"](), build["rocm_libzip"](), tmp_path)
 
 
+
+@pytest.mark.parametrize(("variable", "outcome"), [("", "system"), ("rocm-clang", "rocm-clang"), ("gcc", "refused")],
+                         ids=["unset", "rocm-clang", "anything else"])
+def test_the_host_compiler_comes_from_the_repository_variable(build, rocm, libzip, tmp_path, monkeypatch, variable, outcome):
+    import yaml
+
+    workflow = yaml.load((ROOT / ".github/workflows/rocm_wheel.yml").read_text(), Loader=yaml.BaseLoader)
+    step = next(s for s in workflow["jobs"]["build"]["steps"] if "python -m build --wheel" in s.get("run", ""))
+    assert step["env"]["MUSE_INFERENCE_HOST_COMPILER"] == "${{ vars.MUSE_INFERENCE_HOST_COMPILER }}"
+    assert "MUSE_INFERENCE_HOST_COMPILER" not in step["run"]  # nothing in the step overrides or unsets it
+    # GitHub expands an unset variable to an empty string.
+    monkeypatch.setenv("MUSE_INFERENCE_HOST_COMPILER", variable)
+    if outcome == "refused":
+        with pytest.raises(RuntimeError, match="must be rocm-clang or unset"):
+            build["rocm_options"](build["rocm_toolchain"](), build["rocm_libzip"](), tmp_path)
+        return
+    toolchain = build["rocm_toolchain"]()
+    options = build["rocm_options"](toolchain, build["rocm_libzip"](), tmp_path)
+    compilers = [option for option in options if option.startswith(("-DCMAKE_C_COMPILER", "-DCMAKE_CXX_COMPILER"))]
+    if outcome == "system":
+        assert compilers == []
+    else:
+        assert f"-DCMAKE_CXX_COMPILER:FILEPATH={toolchain['clang']}" in compilers
+
 @pytest.fixture
 def built(tmp_path, monkeypatch):
     """A build tree whose CMake cache names the collected ggml backend modules."""

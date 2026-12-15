@@ -8,6 +8,20 @@ To reproduce either fixture, put the JSON in its docstring in model.json and run
 import pytest
 
 
+@pytest.fixture(autouse=True, scope="session")
+def no_installed_backend():
+    """Test as in a source checkout, whatever wheel is installed: the ROCm CI job installs the +rocm wheel,
+    whose provenance would otherwise switch every test to its .ptn-only behaviour. Session-wide, so module
+    fixtures see it too; a test that sets a backend itself overrides it."""
+    from muse_inference import download, glimmer
+
+    with pytest.MonkeyPatch.context() as patch:
+        for module in (download, glimmer):
+            if hasattr(module, "installed_backend"):
+                patch.setattr(module, "installed_backend", lambda: None)
+        yield
+
+
 @pytest.fixture
 def vision_pte():
     """{"execution_plan":[{"name":"forward"},{"name":"vision_encoder"}]}"""
