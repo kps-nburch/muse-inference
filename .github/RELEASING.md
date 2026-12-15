@@ -22,13 +22,15 @@ The shipped adapter in `python/src/muse_inference/glimmer.py` uses the pinned Gl
 | [workflows/mac_wheel.yml](workflows/mac_wheel.yml) | Build the Mac wheel, check installation on Python 3.11/3.13, run the full suite and a live Metal smoke test. |
 | [workflows/linux_wheel.yml](workflows/linux_wheel.yml) | Build and audit CUDA 13.2 wheels and run installation, full-suite and live GPU tests. |
 | [workflows/wheel-linux-cuda.yml](workflows/wheel-linux-cuda.yml) | Validate Linux independently on a runner with a local CUDA export. |
+| [workflows/rocm_wheel.yml](workflows/rocm_wheel.yml) | Build the ROCm 10.0 wheel from source and run installation, full-suite and live GPU tests. |
+| [workflows/wheel-linux-rocm.yml](workflows/wheel-linux-rocm.yml) | Validate the ROCm wheel independently on a runner with a local `.ptn`. |
 | [release-platforms.json](release-platforms.json) | Required platforms, runner labels, wheel tags, build workflow identities, and download-table descriptions. |
 | [../packaging/release.py](../packaging/release.py) | Artifact metadata, complete-set validation, provenance checks, upload retries and release notes. |
 
 Linux CUDA requirements, validation, checkpoint reproduction and the offline
-builder are in **Linux CUDA** below. Both `darwin-arm64` and
-`linux-x86_64-cuda-13_2` are required. There is no automatic fallback to a
-partial platform set.
+builder are in **Linux CUDA** below. All three of `darwin-arm64`,
+`linux-x86_64-cuda-13_2` and `linux-x86_64-rocm-10_0` are required. There is no
+automatic fallback to a partial platform set.
 
 Platform workflows are reusable `workflow_call` workflows, called from the
 same commit as the coordinator. They do not publish independently.
@@ -88,7 +90,7 @@ access to a person's home directory or credentials. Temporary workspaces are not
 a sandbox.
 
 All machines need Python 3.11+, Git and an authenticated [GitHub CLI](https://cli.github.com/).
-Registration requires repository administration access. The native build jobs must also be able to fetch the private fork; this repository's `GITHUB_TOKEN` is not a cross-repo credential. To verify the configured org SSH remote, use `git ls-remote --symref org-26752604@github.com:fairinternal/executorch_guac.git HEAD` as the runner account. Meta-managed laptops use SKS; devservers use SAge. For a dedicated unattended service identity, provision an approved GitHub App with read access rather than a PAT. Builds sync the submodule URL and fetch the committed gitlink, not the tip returned by the diagnostic.
+Registration requires repository administration access. The native build jobs must also be able to fetch the private fork; this repository's `GITHUB_TOKEN` is not a cross-repo credential. Give the runner's build identity read access to it, never through a PAT or a person's credentials: a non-personal SSH key the organization's SSH remote in `.gitmodules` accepts, or an approved GitHub App, whose HTTPS token also needs a `url.<https>.insteadOf` rewrite of that SSH URL. Verify the access as that identity with `git ls-remote --symref "$(git config --file .gitmodules submodule.third-party/executorch.url)" HEAD`. Builds sync the submodule URL and fetch the committed gitlink, not the tip returned by the diagnostic.
 
 The Mac additionally
 needs macOS 26.2+, Xcode/Metal and a macOS 26.2+ SDK. The Linux runner needs the CUDA 13.2 toolkit, a compatible driver and GPU, and an x86-64-v3 CPU for Glimmer checkpoints. The wheel ABI and validation hardware are in **Linux CUDA** below.
@@ -110,17 +112,19 @@ GitHub's default `self-hosted` label. Hardware labels are optional and separate:
 | Linux / ROCm 10.0 | `linux-x86_64-rocm-10_0` | `MI300X` |
 
 By default the workflows match any runner with the required platform label.
-To narrow a manual run, pass `-f mac-hardware-label=M2` and/or
-`-f cuda-hardware-label=A100`. For a default filter, including on tag pushes,
-set `MUSE_INFERENCE_MAC_HARDWARE_LABEL` or `MUSE_INFERENCE_CUDA_HARDWARE_LABEL`
-in repository Actions variables. A dispatch input overrides the corresponding
-variable; leave both unset for no hardware filter. Use one additional label per
+To narrow a manual run, pass any of `-f mac-hardware-label=M2`,
+`-f cuda-hardware-label=A100` and `-f rocm-hardware-label=MI300X`. For a default
+filter, including on tag pushes, set `MUSE_INFERENCE_MAC_HARDWARE_LABEL`,
+`MUSE_INFERENCE_CUDA_HARDWARE_LABEL` or `MUSE_INFERENCE_ROCM_HARDWARE_LABEL` in
+repository Actions variables. A dispatch input overrides the corresponding
+variable; leave them unset for no hardware filter. Use one additional label per
 platform, not a comma-separated list. For example, an M5 labeled `darwin-arm64` is
 eligible when no Mac hardware filter is configured.
 
 For a new runner, use the matching archive and setup instructions from GitHub,
-verify its checksum, and pass `--labels darwin-arm64` or `--labels linux-x86_64-cuda-13_2`
-to `./config.sh` (optionally `darwin-arm64,M2` or `linux-x86_64-cuda-13_2,A100`). For an existing runner, edit its labels in Settings; do not
+verify its checksum, and pass `--labels darwin-arm64`, `--labels linux-x86_64-cuda-13_2`
+or `--labels linux-x86_64-rocm-10_0` to `./config.sh` (optionally `darwin-arm64,M2`,
+`linux-x86_64-cuda-13_2,A100` or `linux-x86_64-rocm-10_0,MI300X`). For an existing runner, edit its labels in Settings; do not
 register a duplicate. Keep `./run.sh` or the runner service online across
 runs. No dispatch, retry, tag, or promotion needs a new runner label.
 
@@ -128,7 +132,7 @@ Configure the **listener's environment** before starting it: on the M2 set
 `DEVELOPER_DIR` to the full Xcode installation with Metal. On the A100 set
 `CUDA_HOME`/`PATH` for CUDA 13.2, `MUSE_INFERENCE_CXX_RUNTIME_DIR` if the
 system C++ runtime is too old, and `TMPDIR` on an executable volume with space
-for a clean build. Both release workflows set `MUSE_INFERENCE_BUILD_CACHE` to
+for a clean build. Each release workflow sets `MUSE_INFERENCE_BUILD_CACHE` to
 a fresh private directory under `TMPDIR` (or `RUNNER_TEMP` when unset) and
 remove it when the build step exits, including on failure. Existing local
 build caches and model weights are not used as cleanup targets. If the runner
@@ -142,9 +146,15 @@ assembler predates AVX-VNNI (binutils older than 2.36), set the repository
 variable `MUSE_INFERENCE_HOST_COMPILER` to `rocm-clang`. It is repository-wide:
 every ROCm runner then builds the wheel's host code with ROCm's clang, the same
 compiler for every release wheel. Unset, the build uses the system compiler.
-Set `MUSE_INFERENCE_ROCM_MODEL_PATH` to a `.ptn`. The test job reads the
+Set `MUSE_INFERENCE_ROCM_MODEL_PATH` to a `.ptn`. When that model needs them, set
+`MUSE_INFERENCE_ROCM_TOKENIZER` to its bundled tokenizer profile (e.g.
+`tokenizers/glimmer_1_5`) and `MUSE_INFERENCE_ROCM_SMOKE_BUDGET_SCALE` to a
+positive integer that multiplies the smoke's per-turn token budgets (e.g. `4`
+for a model that reasons longer). The ROCm test reports are kept 7 days. The
+test job reads the
 runner's GPU architecture from KFD topology, installs its AMD device package
-(rocBLAS and hipBLASLt's GPU kernels) and checks those kernels before testing;
+(the GPU kernels of rocBLAS and hipBLASLt) and checks that rocBLAS has kernels
+for it before testing;
 the GPUs visible to the job (after `ROCR_VISIBLE_DEVICES`, then
 `HIP_VISIBLE_DEVICES` or `CUDA_VISIBLE_DEVICES`) must share one architecture. `MUSE_INFERENCE_ROCM_GPU` is optional
 and, when set, must match it. The ROCm wheel is required for every release,
@@ -153,10 +163,13 @@ Keep any required outbound proxy, with both `no_proxy` and `NO_PROXY`
 including `localhost,127.0.0.1,::1`. Labels route jobs; they do not install or
 validate the hardware or toolchain.
 
-The generic installed-wheel smoke on both platforms requires an explicitly
+The generic installed-wheel smoke on all three platforms requires an explicitly
 configured runner-local model; it never pulls a default. Supply an absolute
-`.pte` path or an export directory containing exactly one `.pte`. A CUDA
-export also requires a matching `aoti_cuda_blob.ptd` beside that PTE. Keep
+model path or an export directory holding one model of the platform's format: a
+`.pte` on Mac and CUDA, a `.ptn` on ROCm (a model of the other format beside it is
+ignored). A CUDA export also requires a matching
+`aoti_cuda_blob.ptd` beside that PTE. The ROCm smoke serves on the GPU and fails
+when the HIP backend does not load. Keep
 snapshot filenames intact rather than passing a resolved Hub blob path.
 Use an export compatible with the backend's local-model serving defaults.
 
@@ -277,14 +290,15 @@ Push a review branch containing these workflows, then:
 ```sh
 gh workflow run wheel.yml --ref YOUR_BRANCH \
   -f metal-model-path=/absolute/path/on/mac/metal-export \
-  -f cuda-model-path=/absolute/path/on/linux/cuda-export
+  -f cuda-model-path=/absolute/path/on/linux/cuda-export \
+  -f rocm-model-path=/absolute/path/on/rocm/model.ptn
 gh run list --workflow wheel.yml --branch YOUR_BRANCH
 python packaging/release_runner.py RUN_ID
 ```
 
 This runs enabled platform builds, full tests, live smoke tests, attestations,
-and collection. A branch run cannot publish. Both persistent runners pick up
-their jobs automatically; `release_runner.py RUN_ID` only watches the run.
+and collection. A branch run cannot publish. The three persistent runners pick
+up their jobs automatically; `release_runner.py RUN_ID` only watches the run.
 
 Validate Linux independently with a local export on the runner host:
 
@@ -294,12 +308,16 @@ gh run list --workflow wheel-linux-cuda.yml --branch YOUR_BRANCH
 python packaging/release_runner.py RUN_ID
 ```
 
-For a tagged release, configure **both** repository Actions variables:
-`MUSE_INFERENCE_METAL_MODEL_PATH` (path on the Mac) and
-`MUSE_INFERENCE_CUDA_MODEL_PATH` (path on the Linux runner). A branch rehearsal
-can supply either path via its dispatch input instead. An absolute path is
+On the ROCm runner, run `wheel-linux-rocm.yml` the same way with
+`-f model-path=/absolute/path/to/model.ptn`.
+
+For a tagged release, configure **all three** repository Actions variables:
+`MUSE_INFERENCE_METAL_MODEL_PATH` (path on the Mac),
+`MUSE_INFERENCE_CUDA_MODEL_PATH` (path on the CUDA runner) and
+`MUSE_INFERENCE_ROCM_MODEL_PATH` (a `.ptn` on the ROCm runner). A branch
+rehearsal can supply any path via its dispatch input instead. An absolute path is
 mandatory for each platform; the runner checks the export before compiling.
-PyPI-only promotion does not build or smoke-test, so it needs neither path.
+PyPI-only promotion does not build or smoke-test, so it needs none of the paths.
 The separate CUDA image regression still tests the catalog's `pull` and `serve`
 semantics; it never supplies a missing path for the generic wheel smoke.
 
@@ -332,20 +350,20 @@ gh run list --workflow wheel.yml --branch "v${release_version}"
 python packaging/release_runner.py RUN_ID
 ```
 
-Keep both runners online. Jobs can begin as machines become available, but
-publication waits for both platforms to pass. A missing runner leaves its job
+Keep all three runners online. Jobs can begin as machines become available, but
+publication waits for all three platforms to pass. A missing runner leaves its job
 queued rather than silently dropping a platform.
 
 After collection and any configured environment review, the publishing job stages
-both verified wheels and the combined `SHA256SUMS` on a draft release, then
-downloads all three assets from the draft and compares their SHA-256 hashes
-with the candidate. Only when all three match does it publish the release,
+the three verified wheels and the combined `SHA256SUMS` on a draft release, then
+downloads all four assets from the draft and compares their SHA-256 hashes
+with the candidate. Only when all four match does it publish the release,
 with a download table in the release notes. `.devN` releases are marked as
 prereleases.
 
 You can watch from any authenticated checkout with `gh run watch RUN_ID --exit-status`
 (or the `release_runner.py` wrapper). Stopping the watcher does not cancel the
-run or remove either runner. To cancel intentionally, use `gh run cancel RUN_ID`.
+run or remove any runner. To cancel intentionally, use `gh run cancel RUN_ID`.
 
 ## Optional: publish those same wheels to PyPI
 
@@ -390,7 +408,7 @@ smoke covers tools (including reversed parallel results), parallel child session
 prefix reuse, streaming/disconnect recovery and multi-turn isolation.
 
 If draft verification fails, the release stays unpublished. If the release was
-already published, a retry downloads both wheels and `SHA256SUMS` and compares
+already published, a retry downloads the three wheels and `SHA256SUMS` and compares
 their bytes against the candidate without rewriting the release. A mismatch
 fails the retry; use a new version rather than replacing published assets or
 moving a published tag.
