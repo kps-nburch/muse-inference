@@ -27,7 +27,13 @@ source .venv/bin/activate
 
 > **Temporary until release:** Update these wheel installation instructions before publishing the first release.
 
-Download **one wheel** from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) into an empty folder. Choose `macosx_26_0_arm64` for Apple silicon on macOS 26.2+, or `manylinux_2_34_x86_64` without `+rocm` for x86-64 Linux with glibc 2.34+ and an NVIDIA driver supporting CUDA 13.2 (0.1.0rc3 has no CUDA wheel: use 0.1.0rc2 for NVIDIA GPUs). For an AMD GPU, follow [AMD GPUs (ROCm)](#amd-gpus-rocm) instead. From that folder, run:
+Download **one wheel** from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) into an empty folder. Choose the build for your machine:
+
+- **Apple silicon:** `macosx_26_0_arm64` for macOS 26.2+.
+- **NVIDIA GPU:** `manylinux_2_34_x86_64` without `+rocm` for x86-64 Linux with glibc 2.34+ and an NVIDIA driver supporting CUDA 13.2. Version 0.1.0rc3 has no CUDA wheel; use 0.1.0rc2.
+- **AMD GPU:** Follow [AMD GPUs (ROCm)](#amd-gpus-rocm) instead.
+
+From that folder, run:
 
 ```sh
 python -m pip install ./muse_inference-*.whl
@@ -37,10 +43,22 @@ muse-inference serve
 
 This opens a server at `http://127.0.0.1:8000`. Press **Ctrl+C** to stop it.
 
-### AMD GPUs (ROCm)
+> **Temporary — remove before the Glimmer 1.5 release:** The example below is for testing local release candidates.
+
+For a local release-candidate `.pte`, you can choose the tokenizer folder directly:
+
+```sh
+muse-inference serve --model /path/to/rc.pte --tokenizer tokenizers/glimmer_1_5
+```
+
+Use an absolute folder path for a tokenizer outside the package. Relative tokenizer paths refer to bundled resources. The server renders with that folder’s chat template; the bundled `glimmer_1_0` keeps its original serving template for compatibility. With the 1.5 template, `reasoning_effort` accepts `low`, `medium`, `high`, and `xhigh` (default).
+
+<a id="amd-gpus-rocm"></a>
 
 <details>
-<summary>Install the ROCm build (run on an AMD Instinct MI300X)</summary>
+<summary>AMD GPUs (ROCm)</summary>
+
+This build has been run on an AMD Instinct MI300X.
 
 The ROCm build ships on [GitHub Releases](https://github.com/meta-models/muse-inference/releases) only, as the `+rocm10.0` wheel. It serves `.ptn` models, and the bundled catalog lists none yet, so serve a local `.ptn` export by its path. First install AMD's ROCm 10.0 runtime into the same environment, with the device package for your GPU (`gfx942` for an MI300X or MI325X), then the wheel:
 
@@ -56,16 +74,6 @@ A DFlash draft (`dflash.ptn` or `dflash2.ptn`) next to the model turns on specul
 Other GPUs, a system ROCm installation, upgrades, and how `serve` finds the runtime and picks the device are in [docs/rocm.md](docs/rocm.md).
 
 </details>
-
-> **Temporary — remove before the Glimmer 1.5 release:** The example below is for testing local release candidates.
-
-For a local release-candidate `.pte`, you can choose the tokenizer folder directly:
-
-```sh
-muse-inference serve --model /path/to/rc.pte --tokenizer tokenizers/glimmer_1_5
-```
-
-Use an absolute folder path for a tokenizer outside the package. Relative tokenizer paths refer to bundled resources. The server renders with that folder’s chat template; the bundled `glimmer_1_0` keeps its original serving template for compatibility. With the 1.5 template, `reasoning_effort` accepts `low`, `medium`, `high`, and `xhigh` (default).
 
 <details>
 <summary>Install from source</summary>
@@ -90,7 +98,7 @@ pip install -e .
 
 Pick one:
 
-**1. Coding agent**
+### 1. Coding agent
 
 Install [Pi](https://github.com/earendil-works/pi),
 [Oh My Pi](https://omp.sh), [Hermes Agent](https://hermes-agent.nousresearch.com/),
@@ -103,7 +111,7 @@ muse-inference serve pi
 Replace `pi` with `omp`, `hermes`, or `opencode` as needed.
 Quitting the agent stops the server.
 
-**2. Chat in your browser**
+### 2. Chat in your browser
 
 Install [Open WebUI](https://openwebui.com/) with [uv](https://docs.astral.sh/uv/getting-started/installation/), then launch it:
 
@@ -116,7 +124,7 @@ Opens `http://127.0.0.1:8080`. Chats stay on your machine.
 
 <img src="img/open-webui-demo.png" alt="Chatting with Muse Glimmer in Open WebUI" width="600">
 
-**3. Python**
+### 3. Python
 
 ```python
 from muse_inference import Client
@@ -125,10 +133,10 @@ g = Client()
 print(g.generate("Name a coffee shop on the moon."))
 ```
 
-Chat with history:
+Chat:
 
 ```python
-messages = [{"role": "user", "content": "Give that shop a tagline."}]
+messages = [{"role": "user", "content": "Give a coffee shop on the moon a tagline."}]
 print(g.chat(messages)["choices"][0]["message"]["content"])
 ```
 
@@ -138,7 +146,7 @@ With an image:
 print(g.generate("What's in this photo?", image="photo.jpg"))
 ```
 
-**4. HTTP API**
+### 4. HTTP API
 
 ```sh
 curl http://127.0.0.1:8000/v1/chat/completions \
