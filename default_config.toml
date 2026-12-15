@@ -52,6 +52,10 @@ native_dflash_on_cpu = false
 # draft tokens proposed and accepted, its verify steps and running totals.
 native_dflash_stats = false
 
+# Rows every DFlash session of a step verifies together, for .ptn models; each
+# session drafts at most its share less one. 0: no limit. Unset: the worker's.
+# native_dflash_max_verify_rows = 24
+
 # DFlash or DFlash2 draft .ptn for a .ptn model. Without it, serve looks for
 # dflash.ptn or dflash2.ptn next to the model. Setting it turns DFlash on.
 # dflash_draft = "/absolute/path/to/dflash.ptn"

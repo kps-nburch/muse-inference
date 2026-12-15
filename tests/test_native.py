@@ -252,6 +252,40 @@ def test_dflash_stats_need_dflash_to_be_on(ptn_with_draft):
         parsed_by_the_launcher(options)
 
 
+@pytest.mark.parametrize("rows", [None, 0, 24])
+def test_the_verify_row_cap_reaches_the_launcher_only_when_set(ptn_with_draft, rows):
+    (ptn_with_draft.parent / "dflash.ptn").write_bytes(b"draft")
+    values = {"dflash": True, "native_device": "gpu"}
+    if rows is not None:
+        values["native_dflash_max_verify_rows"] = rows
+    options = glimmer.server_options(ptn_with_draft, load_settings(values))
+    if rows is None:
+        assert "--dflash-max-verify-rows" not in options
+    else:
+        assert flag(options, "--dflash-max-verify-rows") == str(rows)
+    assert parsed_by_the_launcher(options).dflash_max_verify_rows == rows
+
+
+def test_the_verify_row_cap_needs_dflash_and_a_nonnegative_count(ptn_with_draft):
+    (ptn_with_draft.parent / "dflash.ptn").write_bytes(b"draft")
+    options = glimmer.server_options(ptn_with_draft, load_settings({"dflash": False, "native_dflash_max_verify_rows": 24}))
+    assert "--dflash-max-verify-rows" not in options
+    parsed_by_the_launcher(options)
+    with pytest.raises(ValueError):
+        load_settings({"native_dflash_max_verify_rows": -1})
+
+
+def test_serve_takes_the_verify_row_cap(tmp_path, monkeypatch):
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve", "--model", str(model), "--native-dflash-max-verify-rows", "24"]) == 0
+    assert serve.call_args.args[1].native_dflash_max_verify_rows == 24
+    assert main(["serve", "--model", str(model)]) == 0
+    assert serve.call_args.args[1].native_dflash_max_verify_rows is None
+
+
 def test_serve_takes_the_dflash_stats_flag(tmp_path, monkeypatch):
     model = tmp_path / "glimmer.ptn"
     model.write_bytes(b"ptn")

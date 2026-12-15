@@ -12,7 +12,7 @@ CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
 #: Settings a running server does not advertise: script mode reuses one only when none is set.
 UNADVERTISED_SETTINGS = frozenset({
     "tokenizer", "kv_storage", "helion_attention", "device_optimized_linears", "native_device",
-    "native_dflash_on_cpu", "dflash_draft", "native_dflash_stats",
+    "native_dflash_on_cpu", "dflash_draft", "native_dflash_stats", "native_dflash_max_verify_rows",
 })
 
 
@@ -149,6 +149,10 @@ by the client on each request.""",
     command.add_argument(
         "--native-dflash-on-cpu", action=argparse.BooleanOptionalAction, default=None,
         help=f"DFlash for .ptn models on the CPU, where it can be slower (default: {cpu_dflash_mode})",
+    )
+    command.add_argument(
+        "--native-dflash-max-verify-rows", type=int, metavar="ROWS",
+        help="Rows each DFlash step verifies across sessions; 0: no limit (.ptn models; default: the worker's)",
     )
     command.add_argument(
         "--native-dflash-stats", action=argparse.BooleanOptionalAction, default=None,
