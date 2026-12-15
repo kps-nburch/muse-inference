@@ -1159,3 +1159,10 @@ def test_no_readable_topology_node_skips_the_check(amd_host, tmp_path):
         node.chmod(0)
     assert glimmer.gpu_architectures() == set()
     assert glimmer.resolve_native_device(load_settings({"native_device": "auto"})).native_device == "gpu"
+
+
+def test_a_backend_a_test_sets_wins_over_the_suites_default(tmp_path, monkeypatch):
+    # conftest pins no backend for every test; a test that sets one must get its ROCm behaviour.
+    monkeypatch.setattr(glimmer, "installed_backend", lambda: "rocm")
+    with pytest.raises(ValueError, match="serves .ptn models only"):
+        glimmer.server_options(tmp_path / "model.pte", load_settings({}))
