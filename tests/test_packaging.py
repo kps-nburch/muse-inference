@@ -462,7 +462,7 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
         description = metadata.get_payload()
         repository = "https://github.com/meta-models/muse-inference"
         assert description.startswith("# muse-inference\n")
-        assert f"{repository}/blob/v{metadata['Version']}/docs/rocm.md#install" in description
+        assert f"{repository}/blob/v{metadata['Version']}/docs/rocm.md#building-from-source" in description
         if platform.system() == "Linux":
             assert wheel.name.endswith("-py3-none-linux_x86_64.whl")
         else:

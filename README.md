@@ -25,9 +25,9 @@ Use x86-64 Linux with glibc 2.34 or newer and an NVIDIA driver that supports CUD
 <details>
 <summary>ROCm prerequisites</summary>
 
-Use x86-64 Linux with glibc 2.34 or newer, an AMD GPU driver, and the ROCm 10.0 runtime. Download the **10.0.0** wheels for `rocm-sdk-core`, `rocm-sdk-libraries` and `rocm-sdk-device-<arch>` from [AMD’s wheel index](https://stable.repo.amd.com/rocm/whl-next/)
+Use x86-64 Linux with glibc 2.34 or newer, an AMD GPU driver, and the ROCm 10.0 runtime. Download the **10.0.0** wheels for `rocm-sdk-core`, `rocm-sdk-libraries`, and `rocm-sdk-device-<arch>` from [AMD’s wheel index](https://stable.repo.amd.com/rocm/whl-next/).
 
-```
+```sh
 uv pip install --no-index --no-deps ./rocm_sdk_core-*.whl ./rocm_sdk_libraries-*.whl ./rocm_sdk_device_*.whl
 ```
 
@@ -39,19 +39,19 @@ for f in /sys/class/kfd/kfd/topology/nodes/*/properties; do awk '$1 == "gfx_targ
 
 </details>
 
-**Install** Install from PyPI in the active environment:
+**Install** from PyPI in the active environment:
 
 ```sh
 uv pip install muse-inference
 ```
 
-You may download specific release from [GitHub Releases](https://github.com/meta-models/muse-inference/releases). AMD wheels are not available on PyPi.
+You can also download a specific release from [GitHub Releases](https://github.com/meta-models/muse-inference/releases). ROCm wheels are available only there, not on PyPI. From the download folder, run:
 
-```
+```sh
 uv pip install ./muse_inference-*.whl
 ```
 
-**Run** inference engine
+**Run the inference engine:**
 
 ```sh
 muse-inference pull glimmer
@@ -84,7 +84,7 @@ sudo xcodebuild -license accept
 xcodebuild -downloadComponent MetalToolchain
 ```
 
-From the repository root
+From the repository root, run:
 
 ```sh
 git submodule sync -- third-party/executorch
