@@ -2,9 +2,11 @@
 
 The ROCm build is published on [GitHub Releases](https://github.com/meta-models/muse-inference/releases) only, as the `+rocm10.0` wheel (`muse_inference-<version>+rocm10.0-py3-none-manylinux_2_34_x86_64.whl`). It needs x86-64 Linux with glibc 2.34+, the AMD GPU driver, and the ROCm 10.0 runtime. It has been run on the AMD Instinct MI300X (gfx942); it also carries untested GPU code for gfx908, gfx90a, gfx950, gfx1010–gfx1012, gfx1030–gfx1036, gfx1100–gfx1103, gfx1150–gfx1152, gfx1200 and gfx1201.
 
-## Install
+<a id="install"></a>
 
-In an activated Python 3.11+ virtual environment, install the ROCm 10.0 runtime. If you already have a system-wide ROCm 10.0 installation, skip this step. Otherwise download the **10.0.0** wheels for `rocm-sdk-core`, `rocm-sdk-libraries` and `rocm-sdk-device-<arch>` from [AMD’s wheel index](https://stable.repo.amd.com/rocm/whl-next/) into an empty folder. The device package carries the kernels for your GPU (about 1.6 GB for gfx942). From that folder, install the downloaded files without consulting any configured package indexes:
+## Prerequisites
+
+For GPU inference you need an AMD driver and the ROCm 10.0 runtime. If system-wide ROCm 10.0 is already installed, skip the runtime install below. Otherwise, activate the [Quickstart](../README.md#quickstart) environment and download the **10.0.0** wheels for `rocm-sdk-core`, `rocm-sdk-libraries` and `rocm-sdk-device-<arch>` from [AMD’s wheel index](https://stable.repo.amd.com/rocm/whl-next/) into an empty folder. The device package carries the kernels for your GPU (about 1.6 GB for gfx942). From that folder, install the downloaded files without consulting any configured package indexes:
 
 ```sh
 uv pip install --no-index --no-deps ./rocm_sdk_core-*.whl ./rocm_sdk_libraries-*.whl ./rocm_sdk_device_*.whl
@@ -16,19 +18,9 @@ For an MI300X or MI325X, use `rocm-sdk-device-gfx942`; for an MI350X or MI355X, 
 for f in /sys/class/kfd/kfd/topology/nodes/*/properties; do awk '$1 == "gfx_target_version" && $2 { printf "gfx%d%x%x\n", int($2 / 10000), int($2 / 100) % 100, $2 % 100 }' "$f" 2>/dev/null; done | sort -u
 ```
 
-Download one `+rocm10.0` wheel from [GitHub Releases](https://github.com/meta-models/muse-inference/releases). From its download folder, install it into the same active environment:
+Have a local `.ptn` model ready: the bundled catalog has no `.ptn` for `pull glimmer` yet. A DFlash draft (`dflash.ptn` or `dflash2.ptn`) beside the model enables speculative decoding.
 
-```sh
-uv pip install ./muse_inference-*+rocm10.0-*.whl
-```
-
-For upgrades, repeat this step with the newer GitHub wheel; installing by package name from PyPI does not select the ROCm build.
-
-The ROCm build serves `.ptn` models, and the bundled catalog lists none yet, so serve a local `.ptn` export by its path; a DFlash draft (`dflash.ptn` or `dflash2.ptn`) next to it turns on speculative decoding:
-
-```sh
-muse-inference serve --model /path/to/model.ptn
-```
+Return to **Install and run** in the [Quickstart](../README.md#quickstart) with the `+rocm10.0` wheel from GitHub Releases. Use the same procedure for upgrades; PyPI does not distribute this build.
 
 ## How serve finds the runtime and chooses the device
 

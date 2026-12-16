@@ -13,7 +13,9 @@ uv venv --python 3.12 .venv
 source .venv/bin/activate
 ```
 
-**Install and run.** From [GitHub Releases](https://github.com/meta-models/muse-inference/releases), download the wheel for your platform into an empty folder. In the same terminal, change to that folder and run:
+**Install and run.** From [GitHub Releases](https://github.com/meta-models/muse-inference/releases), download the wheel for your platform into an empty folder. In the same terminal, change to that folder.
+
+<a id="amd-gpus-rocm"></a>**ROCm:** Check the [prerequisites](docs/rocm.md#install) first. Use the same install command, then run `muse-inference serve --model /path/to/model.ptn` instead of the last two lines.
 
 ```sh
 uv pip install ./muse_inference-*.whl
@@ -21,7 +23,7 @@ muse-inference pull glimmer
 muse-inference serve
 ```
 
-The server listens at `http://127.0.0.1:8000`. <a id="amd-gpus-rocm"></a>Using AMD instead? Follow the [ROCm instructions](docs/rocm.md#install).
+The server listens at `http://127.0.0.1:8000`.
 
 ## Other setup options
 
