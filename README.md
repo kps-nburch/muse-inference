@@ -6,30 +6,22 @@ You need macOS on Apple silicon, or Linux with an NVIDIA GPU or an AMD GPU suppo
 
 ## Quickstart
 
-Use [uv](https://docs.astral.sh/uv/getting-started/installation/) to create a virtual environment, or activate an existing one with Python 3.11+:
+Download the [Mac wheel (Apple silicon, RC3)](https://github.com/meta-models/muse-inference/releases/download/v0.1.0rc3/muse_inference-0.1.0rc3-py3-none-macosx_26_0_arm64.whl) or [Linux CUDA wheel (RC2)](https://github.com/meta-models/muse-inference/releases/download/v0.1.0rc2/muse_inference-0.1.0rc2-py3-none-manylinux_2_34_x86_64.whl) into an empty folder. From that folder, run with [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```sh
 uv venv --python 3.12 .venv
 source .venv/bin/activate
-```
-
-<a id="amd-gpus-rocm"></a>
-
-These steps work on Apple silicon Macs and NVIDIA CUDA systems. **AMD GPU?** Use the [ROCm instructions](docs/rocm.md#install) instead; that build needs a different wheel and a local `.ptn` model.
-
-During testing, download **one wheel** from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) into an empty folder. On macOS 26.2+, choose `macosx_26_0_arm64`; on x86-64 Linux with glibc 2.34+ and a CUDA 13.2-compatible NVIDIA driver, choose `manylinux_2_34_x86_64` **without** `+rocm`. RC3 has no CUDA wheel; NVIDIA users can get one from [RC2](https://github.com/meta-models/muse-inference/releases/tag/v0.1.0rc2).
-
-In the same terminal, change to the download folder and run:
-
-```sh
 uv pip install ./muse_inference-*.whl
 muse-inference pull glimmer
 muse-inference serve
 ```
 
-This opens a server at `http://127.0.0.1:8000`. Press **Ctrl+C** to stop it.
+The server listens at `http://127.0.0.1:8000`. <a id="amd-gpus-rocm"></a>Using AMD instead? Follow the [ROCm instructions](docs/rocm.md#install).
 
-> **Temporary — remove before the Glimmer 1.5 release:** The example below is for testing local release candidates.
+## Other setup options
+
+<details>
+<summary>Serve a local release-candidate model</summary>
 
 For a local release-candidate `.pte`, you can choose the tokenizer folder directly:
 
@@ -38,6 +30,8 @@ muse-inference serve --model /path/to/rc.pte --tokenizer tokenizers/glimmer_1_5
 ```
 
 Use an absolute folder path for a tokenizer outside the package. Relative tokenizer paths refer to bundled resources. The server renders with that folder’s chat template; the bundled `glimmer_1_0` keeps its original serving template for compatibility. With the 1.5 template, `reasoning_effort` accepts `low`, `medium`, `high`, and `xhigh` (default).
+
+</details>
 
 <details>
 <summary>Install from source</summary>
