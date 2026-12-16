@@ -6,11 +6,16 @@ You need macOS on Apple silicon, or Linux with an NVIDIA GPU or an AMD GPU suppo
 
 ## Quickstart
 
-Download the [Mac wheel (Apple silicon, RC3)](https://github.com/meta-models/muse-inference/releases/download/v0.1.0rc3/muse_inference-0.1.0rc3-py3-none-macosx_26_0_arm64.whl) or [Linux CUDA wheel (RC2)](https://github.com/meta-models/muse-inference/releases/download/v0.1.0rc2/muse_inference-0.1.0rc2-py3-none-manylinux_2_34_x86_64.whl) into an empty folder. From that folder, run with [uv](https://docs.astral.sh/uv/getting-started/installation/):
+**Set up an environment** with [uv](https://docs.astral.sh/uv/getting-started/installation/) (skip if yours is already active):
 
 ```sh
 uv venv --python 3.12 .venv
 source .venv/bin/activate
+```
+
+**Install and run.** Download the [Mac wheel (Apple silicon, RC3)](https://github.com/meta-models/muse-inference/releases/download/v0.1.0rc3/muse_inference-0.1.0rc3-py3-none-macosx_26_0_arm64.whl) or [Linux CUDA wheel (RC2)](https://github.com/meta-models/muse-inference/releases/download/v0.1.0rc2/muse_inference-0.1.0rc2-py3-none-manylinux_2_34_x86_64.whl) into an empty folder. In the same terminal, change to that folder and run:
+
+```sh
 uv pip install ./muse_inference-*.whl
 muse-inference pull glimmer
 muse-inference serve
