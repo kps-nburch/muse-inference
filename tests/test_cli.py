@@ -606,3 +606,29 @@ def test_every_setting_is_compared_named_or_knowingly_reused_by_script_mode():
               "prefix_checkpoint_prompt_end", "dflash", "dflash_n_draft", "native_dflash"}
     assert set(Settings.model_fields) == advertised | address | UNADVERTISED_SETTINGS | reused
     assert not UNADVERTISED_SETTINGS & (advertised | address | reused)
+
+
+def test_a_bundled_1_5_tokenizer_offers_its_release_efforts():
+    # An explicit model path served with the 1.5 tokenizer offers xhigh, as its catalog profile does.
+    assert load_settings({"tokenizer": "tokenizers/glimmer_1_5"}).reasoning_efforts == ["low", "medium", "high", "xhigh"]
+
+
+def test_the_1_0_tokenizer_keeps_low_medium_high():
+    assert load_settings({}).reasoning_efforts == ["low", "medium", "high"]
+    assert load_settings({"tokenizer": "tokenizers/glimmer_1_0"}).reasoning_efforts == ["low", "medium", "high"]
+
+
+def test_configured_efforts_win_over_the_tokenizer_family(tmp_path):
+    assert load_settings({"tokenizer": "tokenizers/glimmer_1_5", "reasoning_efforts": ["low"]}).reasoning_efforts == ["low"]
+    config = tmp_path / "config.toml"
+    config.write_text('tokenizer = "tokenizers/glimmer_1_5"\nreasoning_efforts = ["medium"]\n')
+    assert load_settings({}, config).reasoning_efforts == ["medium"]
+    assert load_settings({}, model_defaults={"tokenizer": "tokenizers/glimmer_1_5", "reasoning_efforts": []}).reasoning_efforts == []
+
+
+def test_an_unknown_tokenizer_or_unreadable_catalog_keeps_the_defaults(tmp_path, monkeypatch):
+    folder = tmp_path / "tokenizer"
+    folder.mkdir()
+    assert load_settings({"tokenizer": str(folder)}).reasoning_efforts == ["low", "medium", "high"]
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(tmp_path / "missing.yaml"))
+    assert load_settings({"tokenizer": "tokenizers/glimmer_1_5"}).reasoning_efforts == ["low", "medium", "high"]
