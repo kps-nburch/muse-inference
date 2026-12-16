@@ -6,20 +6,11 @@ The ROCm build is published on [GitHub Releases](https://github.com/meta-models/
 
 You need the AMD driver and a local `.ptn` model; there is no ROCm model to `pull` from the bundled catalog yet. Download **one** `muse_inference` wheel with `+rocm10.0` in its name from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) into an empty folder and open a terminal there.
 
-If you already have a Python 3.11+ environment for Muse, activate it. Otherwise use **one** of these:
-
-**uv:**
+[Install uv](https://docs.astral.sh/uv/getting-started/installation/) if needed. Activate your existing virtual environment for Muse (Python 3.11+), or create one:
 
 ```sh
 uv venv --python 3.12 .venv
 source .venv/bin/activate
-```
-
-**Conda:**
-
-```sh
-conda create -y -n muse-inference python=3.12 pip
-conda activate muse-inference
 ```
 
 Run the rest of the commands from the download folder with that environment active.
@@ -38,17 +29,8 @@ awk '$1 == "gfx_target_version" && $2 != 0 {
 
 Use your approved download method, including any required proxy, TLS certificates and credentials. Verify the files came from the AMD index and check any digests it provides. Keep the original filenames. The commands below install those local runtime wheels without resolving dependencies or searching indexes. Setting `--index-url` alone would leave configured extra indexes in play.
 
-**Activated uv environment:**
-
 ```sh
-uv pip install --python "$VIRTUAL_ENV/bin/python" --no-index --no-deps \
-  ./rocm_sdk_core-*.whl ./rocm_sdk_libraries-*.whl ./rocm_sdk_device_*.whl
-```
-
-**Activated Conda environment:**
-
-```sh
-python -m pip install --no-index --no-deps \
+uv pip install --no-index --no-deps \
   ./rocm_sdk_core-*.whl ./rocm_sdk_libraries-*.whl ./rocm_sdk_device_*.whl
 ```
 
@@ -56,16 +38,8 @@ python -m pip install --no-index --no-deps \
 
 Install the local GitHub wheel with the **same environment**. This step uses your normal package sources for its Python dependencies.
 
-**Activated uv environment:**
-
 ```sh
-uv pip install --python "$VIRTUAL_ENV/bin/python" ./muse_inference-*+rocm10.0-*.whl
-```
-
-**Activated Conda environment:**
-
-```sh
-python -m pip install ./muse_inference-*+rocm10.0-*.whl
+uv pip install ./muse_inference-*+rocm10.0-*.whl
 ```
 
 To upgrade, download the newer `+rocm10.0` wheel from GitHub Releases into a fresh folder and repeat this step there. Do not upgrade `muse-inference` by name: PyPI does not publish the ROCm build.

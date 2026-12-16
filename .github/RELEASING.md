@@ -68,7 +68,7 @@ release. A Linux wheel with ROCm provenance (`backend: rocm`, `rocm_version`,
 `gpu_targets`) must carry the local version `rocm<rocm_version>`; its ROCm
 runtime libraries stay unbundled. Its users install and upgrade from the
 GitHub Release: PEP 440 orders `0.2.0+rocm10.0` above `0.2.0` but below
-`0.2.1`, so `pip install -U muse-inference` would replace it with the next
+`0.2.1`, so `uv pip install --upgrade muse-inference` would replace it with the next
 PyPI wheel. The release notes say so whenever such a wheel is attached.
 A local version must be canonical (no leading zeros in a numeric segment), since
 installers treat `rocm10.00` and `rocm10.0` as the same version. A row may set
@@ -342,7 +342,7 @@ configure at least one **required reviewer** on `github-release` before tagging.
 PyPI promotion is a separate, optional manual action and always requires a
 reviewer on the `pypi` environment, even for a private repository.
 
-Before tagging the first release intended for PyPI, update only **Step 2 (Install Muse)** in the [README quickstart](../README.md#quickstart) for the platforms that release actually publishes. For a stable release, use `uv pip install muse-inference` or `python -m pip install muse-inference`; pin `==<version>` for a prerelease. Keep the ROCm exception and the GitHub wheel guides. The wheel embeds its README at build time; promoting the same bytes later cannot change its PyPI description.
+Before tagging the first release intended for PyPI, update only **Step 2 (Install Muse)** in the [README quickstart](../README.md#quickstart) for the platforms that release actually publishes. For a stable release, use `uv pip install muse-inference`; pin `==<version>` for a prerelease. Keep the ROCm exception and the GitHub wheel guides. The wheel embeds its README at build time; promoting the same bytes later cannot change its PyPI description.
 
 Point the checkout's `origin` at that repository. Start with all source and
 workflow changes committed on `main`. Set the same unused version in

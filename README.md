@@ -8,21 +8,14 @@ You need macOS on Apple silicon, or Linux with an NVIDIA GPU or an AMD GPU suppo
 
 For **AMD GPUs**, use the [ROCm install guide](docs/rocm.md#install) instead. The ROCm wheel is distributed separately and serves a local `.ptn` model.
 
-**1. Activate a Python 3.11+ environment.** If you don’t already have one for Muse, create one with **one** of these tools:
-
-**[uv](https://docs.astral.sh/uv/getting-started/installation/):**
+**1. Activate a virtual environment.** [Install uv](https://docs.astral.sh/uv/getting-started/installation/) if you don’t have it. For a new environment, run:
 
 ```sh
 uv venv --python 3.12 .venv
 source .venv/bin/activate
 ```
 
-**Conda:**
-
-```sh
-conda create -y -n muse-inference python=3.12 pip
-conda activate muse-inference
-```
+Already have a virtual environment for Muse with Python 3.11 or newer? Activate it instead.
 
 **2. Install Muse.** During testing, [install the GitHub release wheel for your Mac or NVIDIA GPU](docs/github-wheels.md#install) in the environment you just activated.
 
@@ -57,13 +50,11 @@ xcodebuild -downloadComponent MetalToolchain
 
 From the repository root, install the package and build the native worker. Source builds need Git read access to the pinned private ExecuTorch fork, the `third-party/executorch` submodule, through the SSH remote in `.gitmodules`. If you already initialized the old submodule, first save any local ExecuTorch edits, then run `git submodule sync -- third-party/executorch` and `git submodule update --init -- third-party/executorch`. Installing a prebuilt wheel does not require access to the fork.
 
-With your uv or Conda environment active, run:
+With your virtual environment active, run:
 
 ```sh
-python install.py --editable
+uv pip install -e .
 ```
-
-This builds into the environment of that `python`, using its pip if installed or `uv pip` for an unseeded uv environment.
 
 </details>
 

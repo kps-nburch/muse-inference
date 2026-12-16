@@ -9,18 +9,10 @@ Activate the Python 3.11+ environment where you want to run Muse (see [Quickstar
 - **Apple silicon:** choose `macosx_26_0_arm64.whl` for macOS 26.2 or newer.
 - **NVIDIA:** choose `manylinux_2_34_x86_64.whl` without `+rocm` for x86-64 Linux with glibc 2.34+ and a CUDA 13.2-compatible driver. RC3 has no CUDA wheel; for NVIDIA use [RC2](https://github.com/meta-models/muse-inference/releases/tag/v0.1.0rc2).
 
-In the **same terminal**, change to the folder containing the downloaded wheel. Run **one** of the following:
-
-**uv:**
+In the **same terminal**, change to the folder containing the downloaded wheel and install it into the active environment:
 
 ```sh
-uv pip install --python "$VIRTUAL_ENV/bin/python" ./muse_inference-*.whl
-```
-
-**Conda:**
-
-```sh
-python -m pip install ./muse_inference-*.whl
+uv pip install ./muse_inference-*.whl
 ```
 
 Run `muse-inference --version` to check the install. If no wheel is found, check `pwd` and `ls *.whl`: there should be exactly one wheel in the current directory. You can now [start serving](../README.md#quickstart) or try a local export below.

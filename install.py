@@ -1,9 +1,8 @@
-"""Install this checkout into the Python environment running this script."""
+"""Install this checkout with uv into the Python environment running this script."""
 
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import shutil
 import subprocess
 import sys
@@ -13,12 +12,10 @@ ROOT = Path(__file__).resolve().parent
 
 
 def install(*, editable: bool = False) -> None:
-    if importlib.util.find_spec("pip") is not None:
-        command = [sys.executable, "-m", "pip", "install"]
-    elif uv := shutil.which("uv"):
-        command = [uv, "pip", "install", "--python", sys.executable]
-    else:
-        raise SystemExit(f"No pip in {sys.executable} and no uv on PATH. Activate a uv or pip-equipped environment.")
+    uv = shutil.which("uv")
+    if uv is None:
+        raise SystemExit("uv not found on PATH. Install uv: https://docs.astral.sh/uv/getting-started/installation/")
+    command = [uv, "pip", "install", "--python", sys.executable]
     if editable:
         command.append("--editable")
     subprocess.run([*command, "."], cwd=ROOT, check=True)
