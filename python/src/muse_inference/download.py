@@ -25,6 +25,7 @@ from .catalog import (
     ModelExport,
     ModelSource,
     ServingProfile,
+    engine_of,
     is_model,
     load_catalog,
 )
@@ -106,9 +107,11 @@ def _model_source(version: str, variant: str | None = None, *, servable: bool = 
             f"Supported platforms: {', '.join(sorted(sources))}."
         )
     source = sources[target]
-    if servable and source.runs_on() not in engines:
-        # Refuse before downloading an export this installation's worker cannot run.
-        raise ValueError(unservable(version, variant, target, source.runs_on()))
+    engine = source.engine or engine_of(source.files)
+    if servable and engine is not None and engine not in engines:
+        # Refuse before downloading an export this installation's worker cannot run. A directory-only entry
+        # declares no engine; pull checks the model it lists below.
+        raise ValueError(unservable(version, variant, target, engine))
     if servable and source.files is not None:
         # A directory-only entry names its model once pull lists the export; check it there.
         _check_servable(next(name for name in source.files if is_model(name)), f"{version!r} variant {variant!r} for {target}")
@@ -410,11 +413,8 @@ def _export_files(model: str, files: dict[str, int | None], *, dflash: bool = Fa
     companions = [str(PurePosixPath(model).with_name(name)) for name in COMPANIONS] if suffix == ".pte" else []
     if dflash and suffix == ".ptn":
         # Serve uses one draft: the variant's own, else DFlash before DFlash2.
-        for name in ([draft] if draft else DFLASH_DRAFTS):
-            draft = str(PurePosixPath(model).with_name(name))
-            if draft in files:
-                companions.append(draft)
-                break
+        drafts = [str(PurePosixPath(model).with_name(name)) for name in ([draft] if draft else DFLASH_DRAFTS)]
+        companions.extend(next(([draft] for draft in drafts if draft in files), []))
     return [model, *[name for name in companions if name in files]]
 
 
