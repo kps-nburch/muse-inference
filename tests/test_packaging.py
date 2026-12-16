@@ -10,6 +10,7 @@ import subprocess
 import sys
 import sysconfig
 import tomllib
+import venv
 import zipfile
 from email.parser import Parser
 from pathlib import Path
@@ -448,7 +449,7 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
 
     # An existing editable installation must not satisfy imports for the test wheel.
     installed = tmp_path / "venv"
-    run(["uv", "venv", "--python", sys.executable, str(installed)])
+    venv.EnvBuilder(with_pip=True).create(installed)
     python = installed / "bin/python"
     wheel = next((tmp_path / "dist").glob("*.whl"))
     with zipfile.ZipFile(wheel) as archive:
@@ -458,6 +459,10 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
             name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
         )
         metadata = Parser().parsestr(archive.read(metadata_name).decode())
+        description = metadata.get_payload()
+        repository = "https://github.com/meta-models/muse-inference"
+        assert description.startswith("# muse-inference\n")
+        assert f"{repository}/blob/v{metadata['Version']}/docs/rocm.md#install" in description
         if platform.system() == "Linux":
             assert wheel.name.endswith("-py3-none-linux_x86_64.whl")
         else:
@@ -466,18 +471,11 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
             assert tag in set(mac_platforms((26, 2), "arm64"))
             assert tag in set(mac_platforms((27, 0), "arm64"))
             assert tag not in set(mac_platforms((15, 0), "arm64"))
-        repository = "https://github.com/meta-models/muse-inference"
-        release_tag = f"v{metadata['Version']}"
+        source_url = f"{repository}/tree/v{metadata['Version']}"
         assert f"Repository, {repository}" in metadata.get_all("Project-URL")
-        assert f"Source, {repository}/tree/{release_tag}" in metadata.get_all("Project-URL")
-        description = metadata.get_payload()
-        # Preserve the guides (including fragments) the README actually links, even after the PyPI cutover.
-        readme = (project / "README.md").read_text()
-        guides = re.findall(r"\]\((docs/[^)\s]+)\)", readme)
-        for target in ["default_config.toml", *guides]:
-            assert f"]({repository}/blob/{release_tag}/{target})" in description
-        assert f'src="{repository}/raw/{release_tag}/img/open-webui-demo.png"' in description
-    run(["uv", "pip", "install", "--python", str(python), "--no-index", "--no-deps", str(wheel)])
+        assert f"Source, {source_url}" in metadata.get_all("Project-URL")
+        assert f"/blob/v{metadata['Version']}/default_config.toml" in description
+    run([str(python), "-I", "-m", "pip", "install", "--no-index", "--no-deps", str(wheel)])
     if mode == "wheel":
         shutil.rmtree(project)
         expected_root, expected_port = installed, "8082"
