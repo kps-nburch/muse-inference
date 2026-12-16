@@ -13,9 +13,23 @@ uv venv --python 3.12 .venv
 source .venv/bin/activate
 ```
 
-**Install and run.** From [GitHub Releases](https://github.com/meta-models/muse-inference/releases), download the wheel for your platform into an empty folder. In the same terminal, change to that folder.
+<details>
+<summary>CUDA prerequisites</summary>
 
-<a id="amd-gpus-rocm"></a>**ROCm:** Check the [prerequisites](docs/rocm.md#install) first.
+Use x86-64 Linux with glibc 2.34 or newer and an NVIDIA driver that supports CUDA 13.2. Choose the `manylinux_2_34_x86_64` wheel without `+rocm` in its name.
+
+</details>
+
+<a id="amd-gpus-rocm"></a>
+
+<details>
+<summary>ROCm prerequisites</summary>
+
+Use x86-64 Linux with glibc 2.34 or newer, an AMD GPU driver, and the ROCm 10.0 runtime. Choose the `+rocm10.0` wheel. See the [ROCm guide](docs/rocm.md#install) for the runtime packages for your GPU.
+
+</details>
+
+**Install and run.** From [GitHub Releases](https://github.com/meta-models/muse-inference/releases), download the wheel for your platform into an empty folder. In the same terminal, change to that folder.
 
 ```sh
 uv pip install ./muse_inference-*.whl
