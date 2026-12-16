@@ -18,7 +18,15 @@ For an MI300X or MI325X, use `rocm-sdk-device-gfx942`; for an MI350X or MI355X, 
 for f in /sys/class/kfd/kfd/topology/nodes/*/properties; do awk '$1 == "gfx_target_version" && $2 { printf "gfx%d%x%x\n", int($2 / 10000), int($2 / 100) % 100, $2 % 100 }' "$f" 2>/dev/null; done | sort -u
 ```
 
-Return to **Install and run** in the [Quickstart](../README.md#quickstart) with the `+rocm10.0` wheel from GitHub Releases. Use the same procedure for upgrades; PyPI does not distribute this build.
+## Install the ROCm wheel
+
+The ROCm build is available only from [GitHub Releases](https://github.com/meta-models/muse-inference/releases), not PyPI. Download the `+rocm10.0` wheel into an empty folder and, with your virtual environment active, run from that folder:
+
+```sh
+uv pip install ./muse_inference-*+rocm10.0-*.whl
+```
+
+To upgrade, repeat with the newer ROCm wheel rather than installing by package name.
 
 ## How serve finds the runtime and chooses the device
 
