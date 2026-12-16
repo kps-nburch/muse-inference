@@ -149,7 +149,9 @@ curl http://127.0.0.1:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{
     "model": "muse-glimmer-30B",
-    "messages": [{"role": "user", "content": "Say hello."}]
+    "messages": [{"role": "user", "content": "Say hello."}],
+    "max_tokens": 500,
+    "reasoning_effort": "low"
   }'
 ```
 
