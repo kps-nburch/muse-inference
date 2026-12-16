@@ -44,16 +44,10 @@ The server listens at `http://127.0.0.1:8000`.
 <details>
 <summary>Serve a local release-candidate model</summary>
 
-For a local `.ptn` export, pass the model path directly:
+Set `MODEL_PATH` to your local `.pte` or `.ptn` file and pass its matching tokenizer folder. For example, with the bundled Glimmer 1.5 tokenizer:
 
 ```sh
-muse-inference serve --model /path/to/model.ptn
-```
-
-For a `.pte` that needs a specific tokenizer, pass its folder as well:
-
-```sh
-muse-inference serve --model /path/to/rc.pte --tokenizer tokenizers/glimmer_1_5
+muse-inference serve --model "$MODEL_PATH" --tokenizer tokenizers/glimmer_1_5
 ```
 
 Use an absolute folder path for a tokenizer outside the package. Relative tokenizer paths refer to bundled resources. The server renders with that folder’s chat template; the bundled `glimmer_1_0` keeps its original serving template for compatibility. With the 1.5 template, `reasoning_effort` accepts `low`, `medium`, `high`, and `xhigh` (default).
