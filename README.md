@@ -2,22 +2,28 @@
 
 Run Meta's Muse models on your own machine. No API key needed. Starts with [Muse Glimmer 30B](https://ai.meta.com/research/publications/muse-glimmer-30b-an-on-device-agentic-model/).
 
-You need macOS on Apple silicon, or Linux with an NVIDIA GPU or an AMD GPU supported by ROCm 10.0. Python 3.11+.
+`muse-inference` runs locally on Apple silicon (Metal), NVIDIA GPUs on Linux (CUDA), and AMD GPUs on Linux (ROCm 10.0). It requires Python 3.11 or newer.
 
 ## Quickstart
 
-For **AMD GPUs**, use the [ROCm install guide](docs/rocm.md#install) instead. The ROCm wheel is distributed separately and serves a local `.ptn` model.
+[Mac (Apple silicon)](#mac-apple-silicon) · [NVIDIA CUDA](#nvidia-cuda) · [AMD ROCm](#amd-gpus-rocm)
 
-**1. Activate a virtual environment.** [Install uv](https://docs.astral.sh/uv/getting-started/installation/) if you don’t have it. For a new environment, run:
+### Mac (Apple silicon)
+
+The prebuilt wheel runs on macOS 26.2 or newer. You don’t need Xcode to install it.
+
+**1. Activate a virtual environment.** [Install uv](https://docs.astral.sh/uv/getting-started/installation/) if you don’t have it. If you already have a virtual environment for `muse-inference`, activate it; otherwise run:
 
 ```sh
 uv venv --python 3.12 .venv
 source .venv/bin/activate
 ```
 
-Already have a virtual environment for `muse-inference` with Python 3.11 or newer? Activate it instead.
+**2. Install `muse-inference`.** During testing, download the wheel ending in `macosx_26_0_arm64.whl` from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) into an empty folder. In the same terminal, change to that folder and run:
 
-**2. Install `muse-inference`.** During testing, [install the GitHub release wheel for your Mac or NVIDIA GPU](docs/github-wheels.md#install) in the environment you just activated.
+```sh
+uv pip install ./muse_inference-*.whl
+```
 
 **3. Start serving.** In the same environment:
 
@@ -28,25 +34,27 @@ muse-inference serve
 
 The server listens at `http://127.0.0.1:8000`. Press **Ctrl+C** to stop it.
 
+### NVIDIA CUDA
+
+On x86-64 Linux with glibc 2.34+ and a CUDA 13.2-compatible NVIDIA driver, follow the same three steps as on Mac. For Step 2, use the [Linux CUDA wheel](docs/github-wheels.md#install), not the macOS wheel or the `+rocm` build. RC3 did not ship a CUDA wheel; [RC2 includes one](https://github.com/meta-models/muse-inference/releases/tag/v0.1.0rc2).
+
 <a id="amd-gpus-rocm"></a>
 
-<details>
-<summary>AMD GPUs (ROCm)</summary>
+### AMD ROCm
 
-See the [ROCm guide](docs/rocm.md#install) to install or upgrade the GitHub-only wheel, select the runtime for your GPU, and serve a local `.ptn` model.
-
-</details>
+Follow the [ROCm install guide](docs/rocm.md#install) instead of the Mac or CUDA quickstart. It covers the GitHub-only `+rocm10.0` wheel, the AMD runtime for your GPU, and how to serve a local `.ptn` model instead of using `pull glimmer`.
 
 <details>
 <summary>Install from source</summary>
 
-CUDA builds on Linux require Git, Make, the CUDA 13.2 toolkit, and a C++ toolchain with a GCC 12+ runtime. For a ROCm build, see [Building from source](docs/rocm.md#building-from-source).
 On macOS, set up Xcode with the Metal toolchain:
 
 ```sh
 sudo xcodebuild -license accept
 xcodebuild -downloadComponent MetalToolchain
 ```
+
+For CUDA on Linux, install Git, Make, the CUDA 13.2 toolkit, and a C++ toolchain with a GCC 12+ runtime. For ROCm, follow the [ROCm source-build instructions](docs/rocm.md#building-from-source).
 
 From the repository root, install the package and build the native worker. Source builds need Git read access to the pinned private ExecuTorch fork, the `third-party/executorch` submodule, through the SSH remote in `.gitmodules`. If you already initialized the old submodule, first save any local ExecuTorch edits, then run `git submodule sync -- third-party/executorch` and `git submodule update --init -- third-party/executorch`. Installing a prebuilt wheel does not require access to the fork.
 
