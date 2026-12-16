@@ -67,6 +67,43 @@ def test_image_part_rejects_invalid_inputs(tmp_path):
         Client.image_part(large)
 
 
+def test_generate_sends_video_with_image_before_question(tmp_path, monkeypatch):
+    import base64
+
+    video = b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00"
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(video)
+    data_url = "data:video/mp4;base64," + base64.b64encode(video).decode()
+    part = {"type": "video_url", "video_url": {"url": data_url}}
+    assert Client.video_part(video) == Client.video_part(path) == part
+    image = b"\x89PNG\r\n\x1a\nfixture"
+    client = Client()
+
+    def chat(messages, **options):
+        assert messages == [
+            {
+                "role": "user",
+                "content": [Client.image_part(image), part, {"type": "text", "text": "Compare."}],
+            }
+        ]
+        return {"choices": [{"message": {"content": "Both show a dog."}}]}
+
+    monkeypatch.setattr(client, "chat", chat)
+    assert client.generate("Compare.", image=image, video=path) == "Both show a dog."
+
+
+def test_video_part_rejects_invalid_inputs(tmp_path):
+    with pytest.raises(ValueError, match="local MP4"):
+        Client.video_part(tmp_path / "missing.mp4")
+    with pytest.raises(ValueError, match="MP4 video data"):
+        Client.video_part(b"GIF89a")
+    large = tmp_path / "large.mp4"
+    with large.open("wb") as source:
+        source.truncate(20 * 1024 * 1024 + 1)
+    with pytest.raises(ValueError, match="20 MiB"):
+        Client.video_part(large)
+
+
 def test_generate_returns_empty_string_for_reasoning_only_reply(monkeypatch):
     message = {"role": "assistant", "reasoning_content": "Let me think..."}
     reply = {"choices": [{"message": message, "finish_reason": "length"}]}

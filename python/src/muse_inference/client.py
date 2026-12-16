@@ -9,6 +9,22 @@ from typing import Any
 
 from .constants import TIMINGS_HEADER
 
+_MAX_MEDIA_BYTES = 20 * 1024 * 1024
+
+
+def _read_media(source: str | Path | bytes, file_type: str, kind: str) -> bytes:
+    if isinstance(source, bytes):
+        data = source
+    else:
+        path = Path(source).expanduser()
+        if not path.is_file():
+            raise ValueError(f"Expected a local {file_type} file: {path}")
+        with path.open("rb") as file:
+            data = file.read(_MAX_MEDIA_BYTES + 1)
+    if len(data) > _MAX_MEDIA_BYTES:
+        raise ValueError(f"{kind} exceeds the 20 MiB limit.")
+    return data
+
 
 class Client:
     """Connect to the OpenAI-compatible API exposed by `muse-inference serve`."""
@@ -31,17 +47,7 @@ class Client:
     @staticmethod
     def image_part(image: str | Path | bytes) -> dict[str, Any]:
         """Make an OpenAI image_url part from a local JPEG/PNG file or its encoded bytes."""
-        limit = 20 * 1024 * 1024  # The serving worker's compressed-image limit.
-        if isinstance(image, bytes):
-            data = image
-        else:
-            path = Path(image).expanduser()
-            if not path.is_file():
-                raise ValueError(f"Expected a local JPEG or PNG file: {path}")
-            with path.open("rb") as source:
-                data = source.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError("Image exceeds the 20 MiB limit.")
+        data = _read_media(image, "JPEG or PNG", "Image")
         if data.startswith(b"\x89PNG\r\n\x1a\n"):
             mime = "image/png"
         elif data.startswith(b"\xff\xd8\xff"):
@@ -51,20 +57,35 @@ class Client:
         encoded = base64.b64encode(data).decode("ascii")
         return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
 
+    @staticmethod
+    def video_part(video: str | Path | bytes) -> dict[str, Any]:
+        """Make an OpenAI video_url part from a local MP4 file or its encoded bytes."""
+        data = _read_media(video, "MP4", "Video")
+        if len(data) < 12 or data[4:8] != b"ftyp":
+            raise ValueError("Expected MP4 video data.")
+        encoded = base64.b64encode(data).decode("ascii")
+        return {"type": "video_url", "video_url": {"url": f"data:video/mp4;base64,{encoded}"}}
+
     def generate(
         self,
         prompt: str,
         *,
         image: str | Path | bytes | None = None,
+        video: str | Path | bytes | None = None,
         system: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> str:
-        """Send a prompt (optionally with one image) and return the final assistant text."""
+        """Send a prompt with an optional image and video, then return the assistant text."""
         messages: list[dict[str, Any]] = []
         if system is not None:
             messages.append({"role": "system", "content": system})
-        content = prompt if image is None else [self.image_part(image), {"type": "text", "text": prompt}]
+        parts = []
+        if image is not None:
+            parts.append(self.image_part(image))
+        if video is not None:
+            parts.append(self.video_part(video))
+        content = [*parts, {"type": "text", "text": prompt}] if parts else prompt
         messages.append({"role": "user", "content": content})
         options = {}
         if temperature is not None:
