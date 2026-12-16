@@ -18,8 +18,6 @@ For an MI300X or MI325X, use `rocm-sdk-device-gfx942`; for an MI350X or MI355X, 
 for f in /sys/class/kfd/kfd/topology/nodes/*/properties; do awk '$1 == "gfx_target_version" && $2 { printf "gfx%d%x%x\n", int($2 / 10000), int($2 / 100) % 100, $2 % 100 }' "$f" 2>/dev/null; done | sort -u
 ```
 
-Have a local `.ptn` model ready: the bundled catalog has no `.ptn` for `pull glimmer` yet. A DFlash draft (`dflash.ptn` or `dflash2.ptn`) beside the model enables speculative decoding.
-
 Return to **Install and run** in the [Quickstart](../README.md#quickstart) with the `+rocm10.0` wheel from GitHub Releases. Use the same procedure for upgrades; PyPI does not distribute this build.
 
 ## How serve finds the runtime and chooses the device

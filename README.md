@@ -15,7 +15,7 @@ source .venv/bin/activate
 
 **Install and run.** From [GitHub Releases](https://github.com/meta-models/muse-inference/releases), download the wheel for your platform into an empty folder. In the same terminal, change to that folder.
 
-<a id="amd-gpus-rocm"></a>**ROCm:** Check the [prerequisites](docs/rocm.md#install) first. Use the same install command, then run `muse-inference serve --model /path/to/model.ptn` instead of the last two lines.
+<a id="amd-gpus-rocm"></a>**ROCm:** Check the [prerequisites](docs/rocm.md#install) first.
 
 ```sh
 uv pip install ./muse_inference-*.whl
@@ -30,7 +30,13 @@ The server listens at `http://127.0.0.1:8000`.
 <details>
 <summary>Serve a local release-candidate model</summary>
 
-For a local release-candidate `.pte`, you can choose the tokenizer folder directly:
+For a local `.ptn` export, pass the model path directly:
+
+```sh
+muse-inference serve --model /path/to/model.ptn
+```
+
+For a `.pte` that needs a specific tokenizer, pass its folder as well:
 
 ```sh
 muse-inference serve --model /path/to/rc.pte --tokenizer tokenizers/glimmer_1_5
