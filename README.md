@@ -31,11 +31,7 @@ Use x86-64 Linux with glibc 2.34 or newer, an AMD GPU driver, and the ROCm 10.0 
 uv pip install --no-index --no-deps ./rocm_sdk_core-*.whl ./rocm_sdk_libraries-*.whl ./rocm_sdk_device_*.whl
 ```
 
-For an MI300X or MI325X, use `rocm-sdk-device-gfx942`; for an MI350X or MI355X, use `rocm-sdk-device-gfx950`; for a Radeon RX 7900 XTX, use `rocm-sdk-device-gfx1100`. To find your GPU's architecture, run the following and install a device package for each architecture it prints:
-
-```sh
-for f in /sys/class/kfd/kfd/topology/nodes/*/properties; do awk '$1 == "gfx_target_version" && $2 { printf "gfx%d%x%x\n", int($2 / 10000), int($2 / 100) % 100, $2 % 100 }' "$f" 2>/dev/null; done | sort -u
-```
+See the [ROCm guide](docs/rocm.md#prerequisites) to find the right device package for your GPU.
 
 </details>
 
