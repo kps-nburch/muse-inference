@@ -25,14 +25,35 @@ Use x86-64 Linux with glibc 2.34 or newer and an NVIDIA driver that supports CUD
 <details>
 <summary>ROCm prerequisites</summary>
 
-Use x86-64 Linux with glibc 2.34 or newer, an AMD GPU driver, and the ROCm 10.0 runtime. The ROCm build is available only from [GitHub Releases](https://github.com/meta-models/muse-inference/releases), not PyPI. Follow the [ROCm install guide](docs/rocm.md#install).
+Use x86-64 Linux with glibc 2.34 or newer, an AMD GPU driver, and the ROCm 10.0 runtime. Download the **10.0.0** wheels for `rocm-sdk-core`, `rocm-sdk-libraries` and `rocm-sdk-device-<arch>` from [AMD’s wheel index](https://stable.repo.amd.com/rocm/whl-next/)
+
+```
+uv pip install --no-index --no-deps ./rocm_sdk_core-*.whl ./rocm_sdk_libraries-*.whl ./rocm_sdk_device_*.whl
+```
+
+For an MI300X or MI325X, use `rocm-sdk-device-gfx942`; for an MI350X or MI355X, use `rocm-sdk-device-gfx950`; for a Radeon RX 7900 XTX, use `rocm-sdk-device-gfx1100`. To find your GPU's architecture, run the following and install a device package for each architecture it prints:
+
+```sh
+for f in /sys/class/kfd/kfd/topology/nodes/*/properties; do awk '$1 == "gfx_target_version" && $2 { printf "gfx%d%x%x\n", int($2 / 10000), int($2 / 100) % 100, $2 % 100 }' "$f" 2>/dev/null; done | sort -u
+```
 
 </details>
 
-**Install and run (Mac and NVIDIA CUDA).** Install from PyPI in the active environment:
+**Install** Install from PyPI in the active environment:
 
 ```sh
 uv pip install muse-inference
+```
+
+You may download specific release from [GitHub Releases](https://github.com/meta-models/muse-inference/releases). AMD wheels are not available on PyPi.
+
+```
+uv pip install ./muse_inference-*.whl
+```
+
+**Run** inference engine
+
+```sh
 muse-inference pull glimmer
 muse-inference serve
 ```
@@ -50,8 +71,6 @@ Set `MODEL_PATH` to your local `.pte` or `.ptn` file and pass its matching token
 muse-inference serve --model "$MODEL_PATH" --tokenizer tokenizers/glimmer_1_5
 ```
 
-Use an absolute folder path for a tokenizer outside the package. Relative tokenizer paths refer to bundled resources. The server renders with that folder’s chat template; the bundled `glimmer_1_0` keeps its original serving template for compatibility. With the 1.5 template, `reasoning_effort` accepts `low`, `medium`, `high`, and `xhigh` (default).
-
 </details>
 
 <details>
@@ -65,9 +84,11 @@ sudo xcodebuild -license accept
 xcodebuild -downloadComponent MetalToolchain
 ```
 
-From the repository root, install the package and build the native worker. Source builds need Git read access to the pinned private ExecuTorch fork, the `third-party/executorch` submodule, through the SSH remote in `.gitmodules`. If you already initialized the old submodule, first save any local ExecuTorch edits, then run `git submodule sync -- third-party/executorch` and `git submodule update --init -- third-party/executorch`. Installing a prebuilt wheel does not require access to the fork.
+From the repository root
 
 ```sh
+git submodule sync -- third-party/executorch
+git submodule update --init -- third-party/executorch
 uv pip install -e .
 ```
 
