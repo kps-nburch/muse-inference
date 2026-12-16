@@ -158,7 +158,8 @@ by the client on each request.""",
     )
     command.add_argument(
         "--native-cpu-threads", type=int, metavar="N",
-        help=f"CPU threads for .ptn models; 0 keeps the engine's default (default: {default_value('native_cpu_threads')})",
+        help=f"CPU threads for .ptn models; 0 uses half the available CPUs on the CPU and keeps the engine's default "
+        f"on a GPU (default: {default_value('native_cpu_threads')})",
     )
     command.add_argument(
         "--native-kv-storage",

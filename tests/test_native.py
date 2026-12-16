@@ -167,7 +167,9 @@ def test_dflash_falls_back_to_plain_decoding_with_one_line(ptn_with_draft, monke
     for absent in ("--dflash", "--dflash-draft", "--dflash-on-cpu"):
         assert absent not in options
     error = capsys.readouterr().err
-    assert message in error and error.count("\n") == 1
+    # One DFlash line; CPU serving also logs its thread count on a line of its own.
+    dflash_lines = [line for line in error.splitlines() if "DFlash" in line]
+    assert len(dflash_lines) == 1 and message in dflash_lines[0]
 
 
 def test_cpu_dflash_is_an_explicit_opt_in(ptn_with_draft, monkeypatch):
@@ -287,16 +289,55 @@ def test_serve_takes_the_verify_row_cap(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(("threads", "passed"), [(0, None), (16, "16")])
-@pytest.mark.parametrize("device", ["cpu", "gpu"])
-def test_cpu_threads_reach_the_launcher_only_when_set(tmp_path, threads, passed, device):
+def test_cpu_threads_reach_a_gpu_launcher_only_when_set(tmp_path, threads, passed):
     model = tmp_path / "glimmer.ptn"
     model.write_bytes(b"ptn")
-    options = glimmer.server_options(model, load_settings({"native_device": device, "native_cpu_threads": threads}))
+    options = glimmer.server_options(model, load_settings({"native_device": "gpu", "native_cpu_threads": threads}))
     if passed is None:
         assert "--native-cpu-threads" not in options
     else:
         assert flag(options, "--native-cpu-threads") == passed
     assert parsed_by_the_launcher(options).native_cpu_threads == (int(passed) if passed else None)
+
+
+@pytest.mark.parametrize(("threads", "passed"), [(0, "6"), (16, "16")])
+def test_cpu_serving_defaults_to_half_the_available_cpus(tmp_path, monkeypatch, capsys, threads, passed):
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    monkeypatch.setattr(glimmer, "available_cpus", lambda: 12)
+    options = glimmer.server_options(model, load_settings({"native_device": "cpu", "native_cpu_threads": threads}))
+    assert flag(options, "--native-cpu-threads") == passed
+    assert parsed_by_the_launcher(options).native_cpu_threads == int(passed)
+    # The chosen default is logged once; a count the user gave is not.
+    assert ("with 6 threads, half of the 12 CPUs" in capsys.readouterr().err) == (threads == 0)
+
+
+@pytest.mark.parametrize(("cpus", "expected"), [(1, 1), (2, 1), (3, 1), (7, 3), (8, 4), (384, 192)])
+def test_the_default_is_half_the_cpus_and_at_least_one(monkeypatch, cpus, expected):
+    monkeypatch.setattr(glimmer, "available_cpus", lambda: cpus)
+    assert glimmer.default_cpu_threads()[0] == expected
+
+
+def test_available_cpus_counts_the_affinity(monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 1, 4, 5, 9}, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 64)
+    assert glimmer.available_cpus() == 5
+
+
+@pytest.mark.parametrize(("count", "expected"), [(12, 12), (None, 1)])
+def test_available_cpus_falls_back_to_the_cpu_count_without_affinity(monkeypatch, count, expected):
+    monkeypatch.delattr(os, "sched_getaffinity", raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: count)
+    assert glimmer.available_cpus() == expected
+
+
+def test_available_cpus_falls_back_when_the_affinity_cannot_be_read(monkeypatch):
+    def refuse(pid):
+        raise OSError("no affinity")
+
+    monkeypatch.setattr(os, "sched_getaffinity", refuse, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    assert glimmer.available_cpus() == 8
 
 
 @pytest.mark.parametrize("tokenizer", ["tokenizers/glimmer_1_0", "tokenizers/glimmer_1_5"])
