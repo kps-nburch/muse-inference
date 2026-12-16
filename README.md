@@ -13,7 +13,7 @@ uv venv --python 3.12 .venv
 source .venv/bin/activate
 ```
 
-**Install and run.** From [GitHub Releases](https://github.com/meta-models/muse-inference/releases), download the wheel for your platform (Apple silicon or NVIDIA CUDA) into an empty folder. In the same terminal, change to that folder and run:
+**Install and run.** From [GitHub Releases](https://github.com/meta-models/muse-inference/releases), download the wheel for your platform into an empty folder. In the same terminal, change to that folder and run:
 
 ```sh
 uv pip install ./muse_inference-*.whl
