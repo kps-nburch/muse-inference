@@ -461,10 +461,8 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
         metadata = Parser().parsestr(archive.read(metadata_name).decode())
         description = metadata.get_payload()
         repository = "https://github.com/meta-models/muse-inference"
-        assert f"{repository}/releases" in description
-        assert "python -m pip install ./muse_inference-*.whl" in description
-        assert "pip install muse-inference" not in description
-        assert "pip install -e ." in description
+        assert description.startswith("# muse-inference\n")
+        assert f"{repository}/blob/v{metadata['Version']}/docs/rocm.md#building-from-source" in description
         if platform.system() == "Linux":
             assert wheel.name.endswith("-py3-none-linux_x86_64.whl")
         else:
@@ -477,7 +475,6 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
         assert f"Repository, {repository}" in metadata.get_all("Project-URL")
         assert f"Source, {source_url}" in metadata.get_all("Project-URL")
         assert f"/blob/v{metadata['Version']}/default_config.toml" in description
-    assert "pip install -e ." in (project / "README.md").read_text()
     run([str(python), "-I", "-m", "pip", "install", "--no-index", "--no-deps", str(wheel)])
     if mode == "wheel":
         shutil.rmtree(project)

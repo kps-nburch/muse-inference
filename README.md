@@ -2,76 +2,70 @@
 
 Run Meta's Muse models on your own machine. No API key needed. Starts with [Muse Glimmer 30B](https://ai.meta.com/research/publications/muse-glimmer-30b-an-on-device-agentic-model/).
 
-You need macOS on Apple silicon, or Linux with an NVIDIA GPU or an AMD GPU supported by ROCm 10.0. Python 3.11+.
+You need macOS 26.2 or newer on Apple silicon, or Linux with an NVIDIA GPU or an AMD GPU supported by ROCm 10.0. Python 3.11+.
 
 ## Quickstart
 
-<details>
-<summary>Create a Python environment (Conda or uv)</summary>
-
-With Conda:
+**Set up an environment** with [uv](https://docs.astral.sh/uv/getting-started/installation/) (skip if yours is already active):
 
 ```sh
-conda create -yn muse-inference python=3.12
-conda activate muse-inference
-```
-
-Or [uv](https://docs.astral.sh/uv/getting-started/installation/):
-
-```sh
-uv venv --python 3.12 --seed .venv
+uv venv --python 3.12 .venv
 source .venv/bin/activate
 ```
 
+<details>
+<summary>CUDA prerequisites</summary>
+
+Use x86-64 Linux with glibc 2.34 or newer and an NVIDIA driver that supports CUDA 13.2.
+
 </details>
-
-> **Temporary until release:** Update these wheel installation instructions before publishing the first release.
-
-Download **one wheel** from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) into an empty folder. Choose the build for your machine:
-
-- **Apple silicon:** `macosx_26_0_arm64` for macOS 26.2+.
-- **NVIDIA GPU:** `manylinux_2_34_x86_64` without `+rocm` for x86-64 Linux with glibc 2.34+ and an NVIDIA driver supporting CUDA 13.2. Version 0.1.0rc3 has no CUDA wheel; use 0.1.0rc2.
-- **AMD GPU:** Follow [AMD GPUs (ROCm)](#amd-gpus-rocm) instead.
-
-From that folder, run:
-
-```sh
-python -m pip install ./muse_inference-*.whl
-muse-inference pull glimmer
-muse-inference serve
-```
-
-This opens a server at `http://127.0.0.1:8000`. Press **Ctrl+C** to stop it.
-
-> **Temporary — remove before the Glimmer 1.5 release:** The example below is for testing local release candidates.
-
-For a local release-candidate `.pte`, you can choose the tokenizer folder directly:
-
-```sh
-muse-inference serve --model /path/to/rc.pte --tokenizer tokenizers/glimmer_1_5
-```
-
-Use an absolute folder path for a tokenizer outside the package. Relative tokenizer paths refer to bundled resources. The server renders with that folder’s chat template; the bundled `glimmer_1_0` keeps its original serving template for compatibility. With the 1.5 template, `reasoning_effort` accepts `low`, `medium`, `high`, and `xhigh` (default).
 
 <a id="amd-gpus-rocm"></a>
 
 <details>
-<summary>AMD GPUs (ROCm)</summary>
+<summary>ROCm prerequisites</summary>
 
-This build has been run on an AMD Instinct MI300X.
-
-The ROCm build ships on [GitHub Releases](https://github.com/meta-models/muse-inference/releases) only, as the `+rocm10.0` wheel. It serves `.ptn` models, and the bundled catalog lists none yet, so serve a local `.ptn` export by its path. First install AMD's ROCm 10.0 runtime into the same environment, with the device package for your GPU (`gfx942` for an MI300X or MI325X), then the wheel:
+Use x86-64 Linux with glibc 2.34 or newer, an AMD GPU driver, and the ROCm 10.0 runtime. Download the **10.0.0** wheels for `rocm-sdk-core`, `rocm-sdk-libraries`, and `rocm-sdk-device-<arch>` from [AMD’s wheel index](https://stable.repo.amd.com/rocm/whl-next/).
 
 ```sh
-python -m pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ \
-  rocm-sdk-core==10.0.0 rocm-sdk-libraries==10.0.0 rocm-sdk-device-gfx942==10.0.0
-python -m pip install ./muse_inference-*+rocm10.0-*.whl
-muse-inference serve --model /path/to/model.ptn
+uv pip install --no-index --no-deps ./rocm_sdk_core-*.whl ./rocm_sdk_libraries-*.whl ./rocm_sdk_device_*.whl
 ```
 
-A DFlash draft (`dflash.ptn` or `dflash2.ptn`) next to the model turns on speculative decoding.
+See the [ROCm guide](docs/rocm.md#prerequisites) to find the right device package for your GPU.
 
-Other GPUs, a system ROCm installation, upgrades, and how `serve` finds the runtime and picks the device are in [docs/rocm.md](docs/rocm.md).
+</details>
+
+**Mac or NVIDIA CUDA:** Install from PyPI in the active environment:
+
+```sh
+uv pip install muse-inference
+```
+
+**ROCm or a specific release:** Download the wheel from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) instead. From the download folder, run:
+
+```sh
+uv pip install ./muse_inference-*.whl
+```
+
+**Run the inference engine:**
+
+```sh
+muse-inference pull glimmer
+muse-inference serve
+```
+
+The server listens at `http://127.0.0.1:8000`.
+
+## Other setup options
+
+<details>
+<summary>Serve a local release-candidate model</summary>
+
+Set `MODEL_PATH` to your local `.pte` or `.ptn` file and pass its matching tokenizer folder. For example, with the bundled Glimmer 1.5 tokenizer:
+
+```sh
+muse-inference serve --model "$MODEL_PATH" --tokenizer tokenizers/glimmer_1_5
+```
 
 </details>
 
@@ -86,10 +80,12 @@ sudo xcodebuild -license accept
 xcodebuild -downloadComponent MetalToolchain
 ```
 
-From the repository root, install the package and build the native worker. Source builds need Git read access to the pinned private ExecuTorch fork, the `third-party/executorch` submodule, through the SSH remote in `.gitmodules`. If you already initialized the old submodule, first save any local ExecuTorch edits, then run `git submodule sync -- third-party/executorch` and `git submodule update --init -- third-party/executorch`. Installing a prebuilt wheel does not require access to the fork.
+From the repository root, run:
 
 ```sh
-pip install -e .
+git submodule sync -- third-party/executorch
+git submodule update --init -- third-party/executorch
+uv pip install -e .
 ```
 
 </details>

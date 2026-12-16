@@ -2,34 +2,33 @@
 
 The ROCm build is published on [GitHub Releases](https://github.com/meta-models/muse-inference/releases) only, as the `+rocm10.0` wheel (`muse_inference-<version>+rocm10.0-py3-none-manylinux_2_34_x86_64.whl`). It needs x86-64 Linux with glibc 2.34+, the AMD GPU driver, and the ROCm 10.0 runtime. It has been run on the AMD Instinct MI300X (gfx942); it also carries untested GPU code for gfx908, gfx90a, gfx950, gfx1010–gfx1012, gfx1030–gfx1036, gfx1100–gfx1103, gfx1150–gfx1152, gfx1200 and gfx1201.
 
-## Install
+<a id="install"></a>
 
-Install the ROCm 10.0 runtime into the same Python environment, from AMD's package index only (these packages have no other dependencies). The device package, `rocm-sdk-device-<arch>`, carries the rocBLAS and hipBLASLt GPU kernels for one GPU architecture (about 1.6 GB for gfx942), so install the one for your GPU. For an MI300X or MI325X that is gfx942:
+## Prerequisites
+
+For GPU inference you need an AMD driver and the ROCm 10.0 runtime. If system-wide ROCm 10.0 is already installed, skip the runtime install below. Otherwise, activate the [Quickstart](../README.md#quickstart) environment and download the **10.0.0** wheels for `rocm-sdk-core`, `rocm-sdk-libraries` and `rocm-sdk-device-<arch>` from [AMD’s wheel index](https://stable.repo.amd.com/rocm/whl-next/) into an empty folder. The device package carries the kernels for your GPU (about 1.6 GB for gfx942). From that folder, install the downloaded files without consulting any configured package indexes:
 
 ```sh
-python -m pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ \
-  rocm-sdk-core==10.0.0 rocm-sdk-libraries==10.0.0 rocm-sdk-device-gfx942==10.0.0
+uv pip install --no-index --no-deps ./rocm_sdk_core-*.whl ./rocm_sdk_libraries-*.whl ./rocm_sdk_device_*.whl
 ```
 
-For an MI350X or MI355X, use `rocm-sdk-device-gfx950==10.0.0` instead; for a Radeon RX 7900 XTX, `rocm-sdk-device-gfx1100==10.0.0`. To find your GPU's architecture, run the following and install a device package for each architecture it prints:
+For an MI300X or MI325X, use `rocm-sdk-device-gfx942`; for an MI350X or MI355X, use `rocm-sdk-device-gfx950`; for a Radeon RX 7900 XTX, use `rocm-sdk-device-gfx1100`. To find your GPU's architecture, run the following and install a device package for each architecture it prints:
 
 ```sh
 for f in /sys/class/kfd/kfd/topology/nodes/*/properties; do awk '$1 == "gfx_target_version" && $2 { printf "gfx%d%x%x\n", int($2 / 10000), int($2 / 100) % 100, $2 % 100 }' "$f" 2>/dev/null; done | sort -u
 ```
 
-Or use a system-wide ROCm 10.0 installation instead. Then download the `+rocm10.0` wheel from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) and install it into the same environment; pip fetches its Python dependencies from PyPI:
+## Install the ROCm wheel
+
+The ROCm build is available only from [GitHub Releases](https://github.com/meta-models/muse-inference/releases), not PyPI. Download the `+rocm10.0` wheel into an empty folder and, with your virtual environment active, run from that folder:
 
 ```sh
-python -m pip install ./muse_inference-*+rocm10.0-*.whl
+uv pip install ./muse_inference-*+rocm10.0-*.whl
 ```
 
-Upgrade the same way, from GitHub Releases: `pip install -U muse-inference` would replace the ROCm build with the next PyPI wheel.
+For a local `.ptn` export, see [Serve a local release-candidate model](../README.md#other-setup-options) in the README.
 
-The ROCm build serves `.ptn` models, and the bundled catalog lists none yet, so serve a local `.ptn` export by its path; a DFlash draft (`dflash.ptn` or `dflash2.ptn`) next to it turns on speculative decoding:
-
-```sh
-muse-inference serve --model /path/to/model.ptn
-```
+To upgrade, repeat with the newer ROCm wheel rather than installing by package name.
 
 ## How serve finds the runtime and chooses the device
 
