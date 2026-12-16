@@ -3,7 +3,7 @@
 {%- set reasoning_effort = reasoning_effort | default('xhigh', true) -%}
 {%- set cutoff_date = cutoff_date | default('2026-02-28') -%}
 {%- set current_date = current_date | default(strftime_now('%Y-%m-%d') if strftime_now is defined else none) -%}
-{%- set reasoning_effort_map = {'low': 16, 'medium': 32, 'high': 256, 'xhigh': 512} -%}
+{%- set reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} -%}
 {%- if not (reasoning_effort is string and reasoning_effort in reasoning_effort_map) -%}
     {{- raise_exception('Unsupported reasoning_effort: ' ~ reasoning_effort ~ '. Expected one of: low, medium, high, xhigh.') -}}
 {%- endif -%}
