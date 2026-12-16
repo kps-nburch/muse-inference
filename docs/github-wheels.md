@@ -4,7 +4,7 @@ Use this guide to test a release candidate or install a specific wheel. For AMD 
 
 ## Install
 
-Activate the Python 3.11+ environment where you want to run Muse (see [Quickstart](../README.md#quickstart) if you need to create one). On [GitHub Releases](https://github.com/meta-models/muse-inference/releases), choose the tag you want and download **one wheel** into an empty folder:
+Activate the Python 3.11+ environment where you want to install `muse-inference` (see [Quickstart](../README.md#quickstart) if you need to create one). On [GitHub Releases](https://github.com/meta-models/muse-inference/releases), choose the tag you want and download **one wheel** into an empty folder:
 
 - **Apple silicon:** choose `macosx_26_0_arm64.whl` for macOS 26.2 or newer.
 - **NVIDIA:** choose `manylinux_2_34_x86_64.whl` without `+rocm` for x86-64 Linux with glibc 2.34+ and a CUDA 13.2-compatible driver. RC3 has no CUDA wheel; for NVIDIA use [RC2](https://github.com/meta-models/muse-inference/releases/tag/v0.1.0rc2).

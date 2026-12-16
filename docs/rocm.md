@@ -6,7 +6,7 @@ The ROCm build is published on [GitHub Releases](https://github.com/meta-models/
 
 You need the AMD driver and a local `.ptn` model; there is no ROCm model to `pull` from the bundled catalog yet. Download **one** `muse_inference` wheel with `+rocm10.0` in its name from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) into an empty folder and open a terminal there.
 
-[Install uv](https://docs.astral.sh/uv/getting-started/installation/) if needed. Activate your existing virtual environment for Muse (Python 3.11+), or create one:
+[Install uv](https://docs.astral.sh/uv/getting-started/installation/) if needed. Activate your existing virtual environment for `muse-inference` (Python 3.11+), or create one:
 
 ```sh
 uv venv --python 3.12 .venv
@@ -17,7 +17,7 @@ Run the rest of the commands from the download folder with that environment acti
 
 ### 1. Install the ROCm 10.0 runtime
 
-**Already have system-wide ROCm 10.0?** Skip to [Install the Muse wheel](#2-install-the-muse-wheel).
+**Already have system-wide ROCm 10.0?** Skip to [Install the `muse-inference` wheel](#2-install-the-muse-inference-wheel).
 
 Otherwise, use [AMD's wheel index](https://stable.repo.amd.com/rocm/whl-next/) to download the **10.0.0** wheels for `rocm-sdk-core`, `rocm-sdk-libraries`, and `rocm-sdk-device-<arch>` into the same folder. Choose wheels compatible with x86-64 Linux. The device wheel contains the rocBLAS and hipBLASLt kernels (about 1.6 GB for gfx942). Get one per GPU architecture: `gfx942` for MI300X/MI325X, `gfx950` for MI350X/MI355X, or `gfx1100` for Radeon RX 7900 XTX. If unsure, list your architectures on the Linux host:
 
@@ -34,7 +34,7 @@ uv pip install --no-index --no-deps \
   ./rocm_sdk_core-*.whl ./rocm_sdk_libraries-*.whl ./rocm_sdk_device_*.whl
 ```
 
-### 2. Install the Muse wheel
+### 2. Install the `muse-inference` wheel
 
 Install the local GitHub wheel with the **same environment**. This step uses your normal package sources for its Python dependencies.
 

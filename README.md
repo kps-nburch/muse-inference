@@ -15,9 +15,9 @@ uv venv --python 3.12 .venv
 source .venv/bin/activate
 ```
 
-Already have a virtual environment for Muse with Python 3.11 or newer? Activate it instead.
+Already have a virtual environment for `muse-inference` with Python 3.11 or newer? Activate it instead.
 
-**2. Install Muse.** During testing, [install the GitHub release wheel for your Mac or NVIDIA GPU](docs/github-wheels.md#install) in the environment you just activated.
+**2. Install `muse-inference`.** During testing, [install the GitHub release wheel for your Mac or NVIDIA GPU](docs/github-wheels.md#install) in the environment you just activated.
 
 **3. Start serving.** In the same environment:
 

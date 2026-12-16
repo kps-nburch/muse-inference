@@ -342,7 +342,7 @@ configure at least one **required reviewer** on `github-release` before tagging.
 PyPI promotion is a separate, optional manual action and always requires a
 reviewer on the `pypi` environment, even for a private repository.
 
-Before tagging the first release intended for PyPI, update only **Step 2 (Install Muse)** in the [README quickstart](../README.md#quickstart) for the platforms that release actually publishes. For a stable release, use `uv pip install muse-inference`; pin `==<version>` for a prerelease. Keep the ROCm exception and the GitHub wheel guides. The wheel embeds its README at build time; promoting the same bytes later cannot change its PyPI description.
+Before tagging the first release intended for PyPI, update only **Step 2 (Install `muse-inference`)** in the [README quickstart](../README.md#quickstart) for the platforms that release actually publishes. For a stable release, use `uv pip install muse-inference`; pin `==<version>` for a prerelease. Keep the ROCm exception and the GitHub wheel guides. The wheel embeds its README at build time; promoting the same bytes later cannot change its PyPI description.
 
 Point the checkout's `origin` at that repository. Start with all source and
 workflow changes committed on `main`. Set the same unused version in
