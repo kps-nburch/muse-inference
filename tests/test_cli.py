@@ -632,3 +632,10 @@ def test_an_unknown_tokenizer_or_unreadable_catalog_keeps_the_defaults(tmp_path,
     assert load_settings({"tokenizer": str(folder)}).reasoning_efforts == ["low", "medium", "high"]
     monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(tmp_path / "missing.yaml"))
     assert load_settings({"tokenizer": "tokenizers/glimmer_1_5"}).reasoning_efforts == ["low", "medium", "high"]
+
+
+def test_the_default_reply_limit_is_16384_and_can_be_turned_off():
+    assert load_settings({}).default_max_tokens == 16384
+    assert load_settings({"default_max_tokens": 0}).default_max_tokens == 0
+    with pytest.raises(ValueError):
+        load_settings({"default_max_tokens": -1})

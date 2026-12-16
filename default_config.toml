@@ -31,6 +31,11 @@ port = 8000
 # Token limit per conversation. Must fit the exported model's context limit.
 context = 131072
 
+# Reply limit for a request that sets neither max_tokens nor max_completion_tokens.
+# The server lowers it to the room left in the context, and an explicit request
+# value always wins. 0 leaves such replies limited only by the context.
+default_max_tokens = 16384
+
 # Concurrent sessions/requests. Higher values use more memory.
 concurrency = 4
 
