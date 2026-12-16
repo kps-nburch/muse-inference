@@ -19,7 +19,7 @@ def prompt(tokenizer, messages=None, **kwargs):
     )
 
 
-@pytest.mark.parametrize(("effort", "strength"), [(None, 512), ("low", 16), ("medium", 32), ("high", 256), ("xhigh", 512)])
+@pytest.mark.parametrize(("effort", "strength"), [(None, 512), ("low", 8), ("medium", 32), ("high", 256), ("xhigh", 512)])
 def test_reasoning_ladder(tokenizer, effort, strength):
     rendered = prompt(tokenizer, **({"reasoning_effort": effort} if effort else {}))
     assert f"Reasoning strength: {strength}." in rendered
@@ -81,7 +81,7 @@ def test_tool_call_and_result(tokenizer):
 
 
 # The Glimmer 1.5 serving template; change this pin only together with the template.
-TEMPLATE_SHA256 = "56f88c06ae072bcca8cbc2f13684c07cd90abd2b504d168629ade9350426966e"
+TEMPLATE_SHA256 = "ea996e9c9830d740c1527fbd51a3dd88ef2633bbfce9a6e969b2d617af5f5be3"
 
 
 def test_template_is_the_pinned_serving_template():
