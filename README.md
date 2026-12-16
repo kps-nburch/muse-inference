@@ -2,7 +2,7 @@
 
 Run Meta's Muse models on your own machine. No API key needed. Starts with [Muse Glimmer 30B](https://ai.meta.com/research/publications/muse-glimmer-30b-an-on-device-agentic-model/).
 
-You need macOS on Apple silicon, or Linux with an NVIDIA GPU or an AMD GPU supported by ROCm 10.0. Python 3.11+.
+You need macOS 26.2 or newer on Apple silicon, or Linux with an NVIDIA GPU or an AMD GPU supported by ROCm 10.0. Python 3.11+.
 
 ## Quickstart
 
@@ -35,13 +35,13 @@ See the [ROCm guide](docs/rocm.md#prerequisites) to find the right device packag
 
 </details>
 
-**Install** from PyPI in the active environment:
+**Mac or NVIDIA CUDA:** Install from PyPI in the active environment:
 
 ```sh
 uv pip install muse-inference
 ```
 
-You can also download a specific release from [GitHub Releases](https://github.com/meta-models/muse-inference/releases). ROCm wheels are available only there, not on PyPI. From the download folder, run:
+**ROCm or a specific release:** Download the wheel from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) instead. From the download folder, run:
 
 ```sh
 uv pip install ./muse_inference-*.whl

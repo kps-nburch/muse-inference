@@ -26,6 +26,8 @@ The ROCm build is available only from [GitHub Releases](https://github.com/meta-
 uv pip install ./muse_inference-*+rocm10.0-*.whl
 ```
 
+For a local `.ptn` export, see [Serve a local release-candidate model](../README.md#other-setup-options) in the README.
+
 To upgrade, repeat with the newer ROCm wheel rather than installing by package name.
 
 ## How serve finds the runtime and chooses the device
