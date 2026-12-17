@@ -245,8 +245,14 @@ ET_CUDA_TARGET_SMEM_BYTES=101376 ATEN_CPU_CAPABILITY=avx2 TORCHINDUCTOR_CPP_MARC
   --forward-sizes 1,2,4,8,16,32,64 --max-kv-seqs 24
 ```
 
-The exporter verifies the source checksum and writes the PTE, its companion
-PTD, and `provenance.json`. The exported step width is 4096 tokens, the
+The wrapper asks the pinned ExecuTorch `cuda_artifacts` module to validate the
+checkpoint and options, then checks the GGUF checksum before staging the SDK.
+ExecuTorch writes the PTE, its companion PTD and `export_metadata.json`. Keep
+that metadata with each half for `--merge`. The wrapper adds release provenance
+(the pinned repository, GGUF source when applicable, CUDA toolkit for exports,
+and the command) in `provenance.json`.
+
+The exported step width is 4096 tokens, the
 ExecuTorch exporter's own default, so the worker prefills prompts in chunks of
 up to 4095 tokens (one row stays reserved for decode). `--max-step-tokens 512`
 exports the former width: prompts prefill in 511-token chunks, and concurrent
@@ -258,8 +264,7 @@ cells, four live sessions, eight cached prefixes, and four capture slots leave
 
 `--checkpoint` also takes a TorchAO PTQ checkpoint directory (`model.pt` and
 `params.json`, as ExecuTorch's `_quantize_ptq.py` writes it), which needs
-`torchao` in the export environment. The exporter tells its scheme apart as
-export_solo does:
+`torchao` in the export environment. ExecuTorch detects the scheme during planning:
 
 - 8da4w (INT4 weights, INT8 per-token activations) exports
   `muse-glimmer-8da4w-128K-text-solo-cuda`, with BF16 KV.
@@ -297,10 +302,9 @@ Requirements: an SM120 (compute capability 12.0: RTX 5090 or 5080) or SM89 (8.9:
 RTX 4090) export GPU, and `pip install 'helion[cute]==1.6.4'` (the
 `helion-export` extra) in the export's Python environment. 1.6.4 is the minimum;
 ExecuTorch's lowering refuses older Helion and 1.6.4 development builds. An
-8da4w checkpoint also needs `torchao`. The attention swap is strict: an export it
-cannot serve fails rather than falling back. The exporter also reads the
-`helion_attention_swap:` and `helion_q4_zpf16_a8_swap:` count lines of the
-export log and fails if a requested swap swapped no call.
+8da4w checkpoint also needs `torchao`. ExecuTorch validates swap counts and
+records them in `export_metadata.json`. The wrapper copies those results into
+`provenance.json` without parsing the export log.
 
 The worker selects `forward_others_helion` only on a GPU matching the target
 capability recorded in the program. Otherwise it uses `forward_others`.
@@ -312,15 +316,14 @@ capability recorded in the program. Otherwise it uses `forward_others`.
   (`...-half-sm120`, `...-half-sm89`) target compute capability 8.9.
   `forward_others_helion` uses the selected Helion kernels on the 4090 and
   compiles the default kernels on the 5090, so the two programs match
-  outside their CUDA libraries. Then `--merge` the two halves (ExecuTorch's
-  `backends/cuda/merge_ptes.py`). The fat `.pte` runs `forward_others_helion` on an
+  outside their CUDA libraries. Pass both complete directories to `--merge`
+  in either order. ExecuTorch reads each `export_metadata.json`, validates the
+  pair and orders the inputs. The fat `.pte` runs `forward_others_helion` on an
   RTX 4090 and `forward_others` on an RTX 5090, each from its own library, with no
-  PTX fallback. The merge refuses halves that differ in checkpoint, ExecuTorch
-  revision, export settings or torch/CUDA version, and an RTX 4090 half that
-  swapped nothing; an RTX 5090 half that swapped a call fails its export. Export
-  both halves from the same pin and Python stack (the cu132 export environment).
-  The merge needs ExecuTorch's `merge_ptes.py` with off-graph KV support
-  (pytorch/executorch #26909), which the pinned ExecuTorch carries.
+  PTX fallback. Export both halves from the same checkpoint, pin, Python stack
+  and export settings, including the same `--max-step-tokens`. A directory
+  containing only the older `provenance.json` instead of `export_metadata.json`
+  needs a fresh export.
 - An NVFP4 export runs on the RTX 5090 only; with Helion its name ends in
   `-helion-sm120`.
 - A GGUF export's Helion variant names its architecture: `-helion-sm120` or
@@ -342,16 +345,11 @@ For older CUDA configs, rename `helion_attention` to `helion_kernels`, keeping
 its value. The old flag and key are rejected on Linux. On Mac, `helion_attention`
 and `device_optimized_linears` remain separate `[backends.metal]` controls.
 
-KV format: with BF16 KV, GGUF attention swaps on every layer on SM120;
-8da4w uses the default kernels there. On SM89 a global layer takes Helion's
-kernels from 513 rows, so
-the exporter's 512-token steps keep `sdpa_varlen` there: its counts are
-`sliding=39` only. An NVFP4 export's NVFP4 global-layer KV runs on Helion's NVFP4 mode in a
-program of several sequences, on SM120: the full model's counts are
-`helion_attention_swap: global_nvfp4_fused=13, sliding=39`, and the exporter
-fails an NVFP4 export whose global layers did not swap. In an export with 4-bit
-(q4_gs32_zpf16) global-layer KV for several sequences, as in the multi-session
-configuration, those global layers stay on `sdpa_varlen` by design.
+With BF16 KV on SM89, Helion global attention starts at 513 rows. The default
+4096-token step width allows that path; `--max-step-tokens 512` keeps global
+attention on `sdpa_varlen` and swaps only sliding attention. On SM120 the
+8da4w half uses the default kernels. An NVFP4 Helion export on SM120 must
+swap the global layers in NVFP4 mode.
 
 ```sh
 # GGUF: export once per architecture.
