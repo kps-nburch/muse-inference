@@ -142,6 +142,20 @@ With an image:
 print(g.generate("What's in this photo?", image="photo.jpg"))
 ```
 
+With a video-capable Glimmer 1.5 MLX artifact, save this as `describe.py`:
+
+```python
+import sys
+from muse_inference import Client
+
+print(Client().generate("What happens in this clip?", video=sys.argv[1]))
+```
+
+```sh
+muse-inference serve --model /path/to/model.pte --tokenizer tokenizers/glimmer_1_5 \
+  --no-dflash describe.py -- clip.mp4
+```
+
 ### 4. HTTP API
 
 ```sh
