@@ -67,15 +67,18 @@ glimmer_1_0:
       platform: linux-x86_64
       default_variant: muse-glimmer-k-quant-17G-128K-native
       variants:
-        # One upload holds both drafts; each variant fetches and serves with its own.
+        # One upload holds the base, its vision package and both drafts; each variant
+        # fetches and serves with its own draft.
         muse-glimmer-k-quant-17G-128K-native:
           repo_id: &glimmer_1_0_ptn_repo executorch-test/Muse-Glimmer-30B-ExecuTorch-PTN
-          revision: &glimmer_1_0_ptn_revision e0f9bbade2509ae2dece9d00db322b626ea1597a
+          revision: &glimmer_1_0_ptn_revision "104154e8079880ed0cdfadf0f7e959eb813c202d"
           directory: muse-glimmer-k-quant-17G-128K-native
-          files: [muse-glimmer-k-quant-17G-128K-native.ptn, dflash.ptn]
+          files: [muse-glimmer-k-quant-17G-128K-native.ptn, vision.ptn, dflash.ptn]
           sha256:
-            muse-glimmer-k-quant-17G-128K-native.ptn: 1b8a8afe0849d99bc2e04dc91f52ac0b004163d7602d6b9ed4c1c25230e97836
+            muse-glimmer-k-quant-17G-128K-native.ptn: 1281f2dfaa462b36f56cbf1c63095e56c67c2cf8e75028c6b22a239d6ac6972f
+            vision.ptn: 35cb31082cf289150d32fe6e567a4645e24a1b33cc02c00d3e22569620b8b540
             dflash.ptn: 388d08cd2e0cb0784e5c16db9bf5e3d651f42c01417f3922e728ac1b53bf36b2
+          vision: vision.ptn
           dflash: true
           dflash_n_draft: 7
           dflash_draft: dflash.ptn
@@ -83,10 +86,12 @@ glimmer_1_0:
           repo_id: *glimmer_1_0_ptn_repo
           revision: *glimmer_1_0_ptn_revision
           directory: muse-glimmer-k-quant-17G-128K-native
-          files: [muse-glimmer-k-quant-17G-128K-native.ptn, dflash2.ptn]
+          files: [muse-glimmer-k-quant-17G-128K-native.ptn, vision.ptn, dflash2.ptn]
           sha256:
-            muse-glimmer-k-quant-17G-128K-native.ptn: 1b8a8afe0849d99bc2e04dc91f52ac0b004163d7602d6b9ed4c1c25230e97836
+            muse-glimmer-k-quant-17G-128K-native.ptn: 1281f2dfaa462b36f56cbf1c63095e56c67c2cf8e75028c6b22a239d6ac6972f
+            vision.ptn: 35cb31082cf289150d32fe6e567a4645e24a1b33cc02c00d3e22569620b8b540
             dflash2.ptn: b48a7b37c032d1c4f839afeaa10ea4cbe3853209ddcc9e93e51e502e0b765304
+          vision: vision.ptn
           dflash: true
           dflash_n_draft: 7
           dflash_draft: dflash2.ptn
@@ -95,9 +100,11 @@ glimmer_1_0:
           repo_id: *glimmer_1_0_ptn_repo
           revision: *glimmer_1_0_ptn_revision
           directory: muse-glimmer-k-quant-17G-128K-native
-          files: [muse-glimmer-k-quant-17G-128K-native.ptn]
+          files: [muse-glimmer-k-quant-17G-128K-native.ptn, vision.ptn]
           sha256:
-            muse-glimmer-k-quant-17G-128K-native.ptn: 1b8a8afe0849d99bc2e04dc91f52ac0b004163d7602d6b9ed4c1c25230e97836
+            muse-glimmer-k-quant-17G-128K-native.ptn: 1281f2dfaa462b36f56cbf1c63095e56c67c2cf8e75028c6b22a239d6ac6972f
+            vision.ptn: 35cb31082cf289150d32fe6e567a4645e24a1b33cc02c00d3e22569620b8b540
+          vision: vision.ptn
           dflash: false
     metal:
       platform: darwin-arm64

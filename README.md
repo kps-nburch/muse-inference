@@ -87,7 +87,7 @@ A `.ptn` model reads images through a separate vision package, a `.ptn` exported
 muse-inference serve --model /path/to/model.ptn --native-vision-ptn /path/to/vision.ptn
 ```
 
-A catalog variant can name it as `vision`; `pull` then downloads it with the model. The launcher refuses a vision package whose recorded source differs from the model's. DFlash stays on with images when the installed launcher supports it; otherwise `serve` turns it off and prints one line. The catalog's Glimmer 1.0 `.ptn` is text-only: to serve images, export the base and its vision package locally and pass them with `--model` and `--native-vision-ptn`. A conversation holds one image: to ask about another, send it without the earlier `image_url` part.
+A catalog variant can name it as `vision`; `pull` then downloads it with the model, as `pull glimmer` does on the ROCm build. The launcher refuses a vision package whose recorded source differs from the model's. DFlash stays on with images when the installed launcher supports it; otherwise `serve` turns it off and prints one line. A conversation holds one image: to ask about another, send it without the earlier `image_url` part.
 
 </details>
 

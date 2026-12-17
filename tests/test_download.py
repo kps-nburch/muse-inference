@@ -1696,8 +1696,9 @@ def test_the_rocm_build_pulls_the_native_export_of_glimmer(monkeypatch):
     monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
     source = download._model_source("glimmer")
     assert source.directory == "muse-glimmer-k-quant-17G-128K-native"
-    assert source.files == ["muse-glimmer-k-quant-17G-128K-native.ptn", "dflash.ptn"]
+    assert source.files == ["muse-glimmer-k-quant-17G-128K-native.ptn", "vision.ptn", "dflash.ptn"]
     assert source.dflash and source.dflash_n_draft == 7 and set(source.sha256) == set(source.files)
+    assert source.vision == "vision.ptn"
     # The CUDA wheel keeps its .pte default.
     monkeypatch.setattr(download, "installed_backend", lambda: "cuda")
     assert download._model_source("glimmer").directory.endswith("-cuda")
@@ -1714,25 +1715,28 @@ def test_each_native_variant_serves_with_its_own_draft(hub, monkeypatch, variant
     # The bundled entry's files and digests, with the placeholder revision swapped for a pin.
     source = download._model_source("glimmer", variant)
     folder = source.directory
-    names = [f"{folder}/{name}" for name in ("muse-glimmer-k-quant-17G-128K-native.ptn", "dflash.ptn", "dflash2.ptn")]
+    names = [f"{folder}/{name}" for name in (
+        "muse-glimmer-k-quant-17G-128K-native.ptn", "dflash.ptn", "dflash2.ptn", "vision.ptn")]
     files(hub, *names)
     monkeypatch.setattr(download, "_sha256", lambda path: dict(zip(names, [
-        "1b8a8afe0849d99bc2e04dc91f52ac0b004163d7602d6b9ed4c1c25230e97836",
+        "1281f2dfaa462b36f56cbf1c63095e56c67c2cf8e75028c6b22a239d6ac6972f",
         "388d08cd2e0cb0784e5c16db9bf5e3d651f42c01417f3922e728ac1b53bf36b2",
         "b48a7b37c032d1c4f839afeaa10ea4cbe3853209ddcc9e93e51e502e0b765304",
+        "35cb31082cf289150d32fe6e567a4645e24a1b33cc02c00d3e22569620b8b540",
     ]))[str(path.relative_to(hub.snapshot))])
     # Both drafts end up in the shared folder: the other variant was pulled before.
     other = names[2] if draft == "dflash.ptn" else names[1]
     (hub.snapshot / other).parent.mkdir(parents=True, exist_ok=True)
     (hub.snapshot / other).write_bytes(b"other draft")
     assert main(["pull", "glimmer", "--variant", variant]) == 0
-    assert [item.args[1] for item in hub.fetch.call_args_list] == [names[0], f"{folder}/{draft}"]
+    assert sorted(item.args[1] for item in hub.fetch.call_args_list) == sorted([names[0], names[3], f"{folder}/{draft}"])
     serve = Mock()
     monkeypatch.setattr(runtime, "serve", serve)
     assert main(["serve"]) == 0
     settings = serve.call_args.args[1]
     assert settings.dflash and settings.dflash_n_draft == 7
     assert settings.dflash_draft == str(hub.snapshot / folder / draft)
+    assert settings.native_vision_ptn == str(hub.snapshot / folder / "vision.ptn")
 
 
 def test_the_plain_native_variant_serves_without_a_draft(hub, monkeypatch, capsys):
@@ -1742,19 +1746,24 @@ def test_the_plain_native_variant_serves_without_a_draft(hub, monkeypatch, capsy
     variant = "muse-glimmer-k-quant-17G-128K-native-plain"
     folder = download._model_source("glimmer", variant).directory
     base = f"{folder}/muse-glimmer-k-quant-17G-128K-native.ptn"
-    files(hub, base, f"{folder}/dflash.ptn", f"{folder}/dflash2.ptn")
-    monkeypatch.setattr(download, "_sha256", lambda path: "1b8a8afe0849d99bc2e04dc91f52ac0b004163d7602d6b9ed4c1c25230e97836")
+    vision = f"{folder}/vision.ptn"
+    files(hub, base, vision, f"{folder}/dflash.ptn", f"{folder}/dflash2.ptn")
+    monkeypatch.setattr(download, "_sha256", lambda path: {
+        base: "1281f2dfaa462b36f56cbf1c63095e56c67c2cf8e75028c6b22a239d6ac6972f",
+        vision: "35cb31082cf289150d32fe6e567a4645e24a1b33cc02c00d3e22569620b8b540",
+    }[str(path.relative_to(hub.snapshot))])
     # Drafts from the other variants may already sit in the shared folder.
     for draft in ("dflash.ptn", "dflash2.ptn"):
         (hub.snapshot / folder).mkdir(parents=True, exist_ok=True)
         (hub.snapshot / folder / draft).write_bytes(b"draft")
     assert main(["pull", "glimmer", "--variant", variant]) == 0
-    assert [item.args[1] for item in hub.fetch.call_args_list] == [base]
+    assert sorted(item.args[1] for item in hub.fetch.call_args_list) == sorted([base, vision])
     serve = Mock()
     monkeypatch.setattr(runtime, "serve", serve)
     assert main(["serve"]) == 0
     settings = serve.call_args.args[1]
     assert not settings.dflash and settings.dflash_draft is None
+    assert settings.native_vision_ptn == str(hub.snapshot / vision)
     # It is an option, not the default: the default keeps its draft.
     capsys.readouterr()
     assert main(["pull", "--list"]) == 0

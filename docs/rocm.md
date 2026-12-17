@@ -32,7 +32,7 @@ To upgrade, repeat with the newer ROCm wheel rather than installing by package n
 
 ## How serve finds the runtime and chooses the device
 
-With the ROCm build, `muse-inference pull glimmer` downloads the `.ptn` export that its worker serves (about 18 GB with its DFlash draft). It refuses the CUDA `.pte` exports.
+With the ROCm build, `muse-inference pull glimmer` downloads the `.ptn` export that its worker serves, with its vision package and DFlash draft (about 20 GB), so `serve` takes images. It refuses the CUDA `.pte` exports.
 
 `muse-inference serve` looks for the ROCm runtime in this order and puts the first complete match first on the worker's library path, printing `ROCm runtime: …`, unless it already leads the path (elsewhere on the path, it moves to the front):
 
