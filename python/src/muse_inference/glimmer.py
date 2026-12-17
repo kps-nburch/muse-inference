@@ -288,6 +288,11 @@ def default_max_tokens_options(settings: Settings) -> list[str]:
     return ["--default-max-tokens", str(settings.default_max_tokens)]
 
 
+#: The image patch limit the release was tested with. serve passes it to every launch so the worker keeps
+#: it even if the launcher's own default changes; the worker clips it to what the model's program allows.
+MAX_VISION_PATCHES = 4096
+
+
 def server_options(model: Path, settings: Settings) -> list[str]:
     tokenizer = resource_path(settings.tokenizer)
     native = model.suffix == ".ptn"
@@ -317,6 +322,8 @@ def server_options(model: Path, settings: Settings) -> list[str]:
         str(settings.concurrency),
         "--prefix-cache-entries",
         str(settings.prefix_cache_entries),
+        "--max-vision-patches",
+        str(MAX_VISION_PATCHES),
         "--tool-parser",
         settings.tool_parser,
         "--host",
