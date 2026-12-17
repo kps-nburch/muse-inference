@@ -18,6 +18,21 @@ UNADVERTISED_SETTINGS = frozenset({
 })
 
 
+def selection_needs_its_own_server() -> bool:
+    """Whether the pulled selection serves with a .ptn companion that a running server cannot confirm."""
+    from .catalog import DFLASH_DRAFTS
+    from .download import default_model
+
+    try:
+        pulled = default_model()
+    except ValueError:
+        return False
+    if pulled is None or pulled.path.suffix != ".ptn":
+        return False
+    drafts = bool(pulled.dflash_draft) or any(name in DFLASH_DRAFTS for name in pulled.files or ())
+    return drafts or pulled.vision is not None
+
+
 def tokenizer_folder(value: str) -> str:
     folder = resource_path(str(Path(value).expanduser()))
     if not (folder / "tokenizer.json").is_file():
@@ -279,6 +294,7 @@ def main(argv: list[str] | None = None) -> int:
             if (
                 settings.model is None
                 and not values.keys() & UNADVERTISED_SETTINGS
+                and not selection_needs_its_own_server()
                 and reusable_server(settings, expected_id=values.get("model_id"))
             ):
                 return launch_script(None, settings, script, script_args)
@@ -292,16 +308,19 @@ def main(argv: list[str] | None = None) -> int:
             pulled = default_model()
             model = pulled.path if pulled else None
             if pulled:
-                settings = load_settings(
-                    values,
-                    model_defaults=pulled.model_dump(exclude={"path", "files"}, exclude_none=True),
-                )
+                # A pulled export's files and digests describe the download, not the server.
+                defaults = pulled.model_dump(exclude={"path", "files", "sha256"}, exclude_none=True)
                 from .catalog import DFLASH_DRAFTS
 
                 drafts = [name for name in pulled.files or () if name in DFLASH_DRAFTS]
-                if len(drafts) == 1 and "dflash_draft" not in values:
-                    # Serve the draft the selection fetched, not another one beside it.
-                    settings = settings.model_copy(update={"dflash_draft": str(pulled.path.with_name(drafts[0]))})
+                if not defaults.get("dflash_draft") and len(drafts) == 1:
+                    # Serve the draft the pull fetched, not another one beside it.
+                    defaults["dflash_draft"] = drafts[0]
+                # The variant's draft and vision files sit next to its model; explicit options still win.
+                for name, setting in (("dflash_draft", "dflash_draft"), ("vision", "native_vision_ptn")):
+                    if defaults.get(name):
+                        defaults[setting] = str(pulled.path.with_name(defaults.pop(name)))
+                settings = load_settings(values, model_defaults=defaults)
         if model is None:
             from .download import missing_model_hint
 

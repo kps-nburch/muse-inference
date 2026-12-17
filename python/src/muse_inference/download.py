@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import sys
@@ -8,7 +9,14 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 import httpx
-from huggingface_hub import CacheNotFound, HfApi, hf_hub_download, scan_cache_dir, snapshot_download
+from huggingface_hub import (
+    CacheNotFound,
+    HfApi,
+    hf_hub_download,
+    scan_cache_dir,
+    snapshot_download,
+    try_to_load_from_cache,
+)
 from huggingface_hub.errors import (
     GatedRepoError,
     LocalEntryNotFoundError,
@@ -18,7 +26,16 @@ from huggingface_hub.errors import (
 from platformdirs import user_data_path
 from pydantic import model_validator
 
-from .catalog import DFLASH_DRAFTS, MODEL_SUFFIXES, ModelExport, ModelSource, is_model, load_catalog
+from .catalog import (
+    DFLASH_DRAFTS,
+    MODEL_SUFFIXES,
+    ModelExport,
+    ModelSource,
+    ServingProfile,
+    engine_of,
+    is_model,
+    load_catalog,
+)
 from .resources import installed_backend, served_model_suffix
 from .terminal import print_path
 
@@ -39,6 +56,27 @@ class PulledModel(ModelExport):
         return self
 
 
+def served_engines() -> set[str]:
+    """The engines this installation's worker runs: the ROCm wheel runs only the native engine."""
+    from .glimmer import NATIVE_BACKENDS
+
+    return {"native"} if installed_backend() in NATIVE_BACKENDS else {"pte"}
+
+
+def unservable(version: str, variant: str, target: str, engine: str) -> str:
+    if engine == "native":
+        return (
+            f"This installation cannot serve {version!r} variant {variant!r} for {target}: it is a .ptn export, "
+            "and this worker lacks ExecuTorch's native backend. Install the +rocm10.0 wheel from GitHub "
+            "Releases to serve .ptn exports."
+        )
+    return (
+        f"This ROCm build serves .ptn exports, and {version!r} variant {variant!r} for {target} is not one. "
+        "Pull a .ptn variant (see pull --list), serve a local .ptn with --model, or set "
+        "MUSE_INFERENCE_CATALOG to a catalog that lists one."
+    )
+
+
 def _model_source(version: str, variant: str | None = None, *, servable: bool = True) -> ModelSource:
     """The catalog source of a model version and variant; servable checks this build can run it (pull, not remove)."""
     catalog = load_catalog()
@@ -47,10 +85,17 @@ def _model_source(version: str, variant: str | None = None, *, servable: bool = 
     if not model.variants:
         raise ValueError(f"No downloadable checkpoint exports are configured for {version!r} in this catalog.")
     target = f"{platform.system().lower()}-{platform.machine().lower()}"
+    engines = served_engines()
     if variant is None:
-        variant = model.default_for(target)
+        # The first default, in catalog order, that this installation's worker can serve.
+        variant = model.default_for(target, engines)
         if variant is None:
             supported = {key for sources in model.variants.values() for key in sources}
+            defaults = model.defaults_for(target)
+            if defaults:
+                # Every default needs an engine this worker lacks: refuse before downloading.
+                first = defaults[0]
+                raise ValueError(unservable(version, first, target, model.variants[first][target].runs_on()))
             if target in supported:
                 raise ValueError(f"No default variant for {target}. Choose one with --variant.")
             raise ValueError(
@@ -69,9 +114,15 @@ def _model_source(version: str, variant: str | None = None, *, servable: bool = 
             f"Supported platforms: {', '.join(sorted(sources))}."
         )
     source = sources[target]
+    engine = source.engine or engine_of(source.files, source.vision)
+    if servable and engine is not None and engine not in engines:
+        # Refuse before downloading an export this installation's worker cannot run. A directory-only entry
+        # declares no engine; pull checks the model it lists below.
+        raise ValueError(unservable(version, variant, target, engine))
     if servable and source.files is not None:
         # A directory-only entry names its model once pull lists the export; check it there.
-        _check_servable(next(name for name in source.files if is_model(name)), f"{version!r} variant {variant!r} for {target}")
+        model_file = next(name for name in source.files if is_model(name) and name != source.vision)
+        _check_servable(model_file, f"{version!r} variant {variant!r} for {target}")
     profile = {"model_id": version, **model.serving.model_dump(exclude_none=True)}
     return source.model_copy(update={
         key: value for key, value in profile.items() if getattr(source, key) is None
@@ -123,6 +174,36 @@ def default_model() -> PulledModel | None:
     return PulledModel(path=Path(value))
 
 
+def _cached_snapshot(source: ModelSource) -> Path | None:
+    """The cached snapshot folder that holds every file the export lists, found without contacting the Hub."""
+    snapshot = None
+    for name in source.files:
+        relative = PurePosixPath(source.directory) / name
+        cached = try_to_load_from_cache(source.repo_id, str(relative), revision=source.revision)
+        if not isinstance(cached, str):
+            # Not cached, or cached as missing on the Hub.
+            return None
+        root = Path(cached)
+        for _ in relative.parts:
+            root = root.parent
+        if snapshot not in (None, root):
+            return None
+        snapshot = root
+    return snapshot
+
+
+def _missing_cached_files(source: ModelSource) -> list[str]:
+    """The files an export lists that its cached snapshot lacks, when it holds some of them."""
+    missing = [
+        name for name in source.files or ()
+        if not isinstance(
+            try_to_load_from_cache(source.repo_id, str(PurePosixPath(source.directory) / name), revision=source.revision),
+            str,
+        )
+    ]
+    return missing if len(missing) < len(source.files or ()) else []
+
+
 def _local_export(source: ModelSource) -> tuple[Path, list[Path]] | None:
     """Inspect an existing snapshot without contacting the Hub or downloading files."""
     try:
@@ -130,7 +211,11 @@ def _local_export(source: ModelSource) -> tuple[Path, list[Path]] | None:
             source.repo_id, revision=source.revision, local_files_only=True,
         ))
     except LocalEntryNotFoundError:
-        return None
+        # A pull fetches only the files an export lists, and huggingface_hub 2.x calls such a snapshot
+        # incomplete. Then look the listed files up one by one; nothing else in the repository matters.
+        snapshot = _cached_snapshot(source) if source.files is not None else None
+        if snapshot is None:
+            return None
     directory = snapshot / source.directory
     if source.files is None:
         # Older/custom catalogs discover filenames online. Still expose their cached files.
@@ -138,13 +223,13 @@ def _local_export(source: ModelSource) -> tuple[Path, list[Path]] | None:
             return None
         names = {str(p.relative_to(snapshot)): None for p in directory.iterdir()}
         try:
-            filename = _select_model(names, source.directory)
+            filename = _select_model(names, source.directory, source.vision)
         except ValueError:
             return None
-        required = [snapshot / name for name in _export_files(filename, names, dflash=source.dflash)]
+        required = [snapshot / name for name in _export_files(filename, names, dflash=source.dflash, draft=source.dflash_draft)]
     else:
         names = {str(PurePosixPath(source.directory) / name): None for name in source.files}
-        filename = _select_model(names, source.directory)
+        filename = _select_model(names, source.directory, source.vision)
         required = [snapshot / name for name in names]
     return snapshot / filename, required
 
@@ -152,6 +237,12 @@ def _local_export(source: ModelSource) -> tuple[Path, list[Path]] | None:
 def _entry_path(path: Path) -> Path:
     # Normalize directory aliases without dereferencing the artifact's blob symlink.
     return path.parent.resolve() / path.name
+
+
+def _served_choice(export: ModelExport) -> dict:
+    """The variant settings serve applies beyond its model file (files and digests describe the download)."""
+    fields = set(ModelExport.model_fields) - set(ServingProfile.model_fields) - {"files", "sha256"}
+    return export.model_dump(include=fields)
 
 
 def list_models(version: str | None = None) -> None:
@@ -184,6 +275,7 @@ def list_models(version: str | None = None) -> None:
     print("Selection applies to the next serve; a running server keeps its model.")
     print()
     target = f"{platform.system().lower()}-{platform.machine().lower()}"
+    engines = served_engines()
     print(f"Available models for {target}:")
     available = False
     for version, model in sorted(versions.items()):
@@ -193,14 +285,26 @@ def list_models(version: str | None = None) -> None:
             aliases = [alias for alias, name in catalog.aliases.items() if name == version]
             suffix = f" (aliases: {', '.join(sorted(aliases))})" if aliases else ""
             print(f"  {version}{suffix}")
+            exports = {name: _local_export(model.variants[name][target]) for name in variants}
+            # The variants whose model file is the selection's; variants can share one, and then
+            # the selection's saved settings name the variant serve uses.
+            path_matches = {name for name, local in exports.items()
+                            if local and selected and _entry_path(local[0]) == _entry_path(selected.path)}
+            if len(path_matches) > 1 and selected.files is not None:
+                path_matches = {
+                    name for name in path_matches
+                    if _served_choice(model.variants[name][target]) == _served_choice(selected)
+                }
             for name in variants:
                 source = model.variants[name][target]
-                local = _local_export(source)
-                labels = ["recommended"] if name == model.default_for(target) else []
+                local = exports[name]
+                labels = ["recommended"] if name == model.default_for(target, engines) else []
+                if source.runs_on() not in engines:
+                    labels.append("needs the native backend" if source.runs_on() == "native" else "needs a .pte backend")
                 is_selected = False
                 if local is not None:
                     path, required = local
-                    is_selected = selected is not None and _entry_path(path) == _entry_path(selected.path)
+                    is_selected = name in path_matches
                     if any(p.is_file() or p.is_symlink() for p in required):
                         labels.append("downloaded" if all(p.is_file() for p in required) else "incomplete")
                         if is_selected:
@@ -222,10 +326,11 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
             return None
         selected = None
     if version is not None:
-        # Removal deletes any cached export, whichever builds can serve it.
+        # An export another installation pulled can still be removed by name.
         source = _model_source(version, variant, servable=False)
         local = _local_export(source)
-        if local is None:
+        # Variants can share files, so a variant counts as downloaded only with every file it declares.
+        if local is None or (source.files is not None and not all(p.is_file() for p in local[1])):
             print(f"Model {version} ({source.directory}) is not downloaded. Nothing to remove.")
             return None
         model, paths = local
@@ -239,10 +344,63 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
         print("No model selected. Nothing to remove.")
         return None
     model = _entry_path(model)
-    _delete_export(model, {_entry_path(p) for p in paths})
-    if selected and _entry_path(selected.path) == model and default_model() == selected:
+    paths = {_entry_path(p) for p in paths}
+    # Keep what another complete download, or a selection other than this one, still uses.
+    users: dict[Path, list[str]] = {}
+    downloads, contained = _downloads_beside(model, paths)
+    for label, files in downloads:
+        for path in files & paths:
+            users.setdefault(path, []).append(label)
+    is_selection = selected is not None and _entry_path(selected.path) == model and (
+        version is None or {model.with_name(name) for name in selected.files or [model.name]} == paths
+    )
+    if selected is not None and not is_selection and _entry_path(selected.path).parent == model.parent:
+        for name in selected.files or [selected.path.name]:
+            if model.with_name(name) in paths:
+                users.setdefault(model.with_name(name), []).append("the current selection")
+    removed = paths - users.keys()
+    if removed:
+        _delete_export(model, removed)
+    for path in sorted(users):
+        print(f"Kept {path.name}: still used by {', '.join(users[path])}.")
+    # A variant whose files all belong to this one cannot show it was pulled on its own, so its files go too.
+    incomplete = [label for label, files in contained if files & removed]
+    if incomplete:
+        print(f"No longer complete: {', '.join(incomplete)} (its files were part of this download); pull it again to use it.")
+    if selected is not None and (is_selection or _entry_path(selected.path) in removed) and default_model() == selected:
         default_model_file().unlink(missing_ok=True)
-    return model
+    if model in removed:
+        return model
+    if removed:
+        print(f"Removed {', '.join(sorted(path.name for path in removed))}.")
+    return None
+
+
+def _downloads_beside(
+    model: Path, paths: set[Path]
+) -> tuple[list[tuple[str, set[Path]]], list[tuple[str, set[Path]]]]:
+    """Other catalog variants for this platform downloaded in full next to model, by label and files: those that
+    keep shared files, and those whose files all belong to the one being removed.
+
+    A variant whose files all belong to the one being removed (such as a draft-less variant beside a
+    DFlash one) cannot show it was downloaded on its own, so it does not keep them; removal names it instead."""
+    target = f"{platform.system().lower()}-{platform.machine().lower()}"
+    downloads, contained = [], []
+    for version, release in load_catalog().models.items():
+        for name, sources in release.variants.items():
+            source = sources.get(target)
+            if source is None or source.files is None:
+                continue
+            local = _local_export(source)
+            if local is None or _entry_path(local[0]).parent != model.parent or not all(p.is_file() for p in local[1]):
+                continue
+            files = {_entry_path(p) for p in local[1]}
+            # Only a file outside the removed set shows that the other variant was downloaded itself.
+            if not files <= paths:
+                downloads.append((f"{version} {name}", files))
+            elif files != paths:
+                contained.append((f"{version} {name}", files))
+    return downloads, contained
 
 
 def _delete_export(model: Path, paths: set[Path]) -> None:
@@ -301,17 +459,14 @@ def _delete_export(model: Path, paths: set[Path]) -> None:
 COMPANIONS = ("pos_embed.bin", "aoti_cuda_blob.ptd")
 
 
-def _export_files(model: str, files: dict[str, int | None], *, dflash: bool = False) -> list[str]:
+def _export_files(model: str, files: dict[str, int | None], *, dflash: bool = False, draft: str | None = None) -> list[str]:
     # Companions follow the model's format: a .pte's sidecars, or a .ptn's draft.
     suffix = PurePosixPath(model).suffix
     companions = [str(PurePosixPath(model).with_name(name)) for name in COMPANIONS] if suffix == ".pte" else []
     if dflash and suffix == ".ptn":
-        # Serve uses one draft, preferring DFlash over DFlash2.
-        for name in DFLASH_DRAFTS:
-            draft = str(PurePosixPath(model).with_name(name))
-            if draft in files:
-                companions.append(draft)
-                break
+        # Serve uses one draft: the variant's own, else DFlash before DFlash2.
+        drafts = [str(PurePosixPath(model).with_name(name)) for name in ([draft] if draft else DFLASH_DRAFTS)]
+        companions.extend(next(([draft] for draft in drafts if draft in files), []))
     return [model, *[name for name in companions if name in files]]
 
 
@@ -326,12 +481,12 @@ def _download_size(names: list[str], files: dict[str, int | None]) -> str:
     return f"{total} bytes"
 
 
-def _select_model(files: dict[str, int | None], directory: str) -> str:
+def _select_model(files: dict[str, int | None], directory: str, vision: str | None = None) -> str:
     directory = str(PurePosixPath(directory))
     models = sorted(
         name
         for name in files
-        if is_model(name) and str(PurePosixPath(name).parent) == directory
+        if is_model(name) and PurePosixPath(name).name != vision and str(PurePosixPath(name).parent) == directory
     )
     if not models:
         raise ValueError(f"No .pte or .ptn files found in export directory {directory!r}.")
@@ -352,18 +507,29 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
     source = _model_source(version, variant)
     if not force and source.files is not None:
         local = _local_export(source)
-        if local is not None and all(p.is_file() for p in local[1]):
+        complete = local is not None and all(p.is_file() for p in local[1])
+        if complete and _cached_files_match(source, local[1], _snapshot_root(local[0], source)):
             model = local[0]
             _save_default(model, source)
             print(f"Using downloaded model: {model.name}", flush=True)
             return model
+        # A snapshot can come back without some listed files; name them as for a snapshot found file by file.
+        if local is None:
+            missing = _missing_cached_files(source)
+        else:
+            missing = [p.name for p in local[1] if not p.is_file()]
+            missing = missing if len(missing) < len(local[1]) else []
+        if not complete and missing:
+            # Say which file sends pull to the Hub, so an offline failure names it.
+            print(f"The downloaded {version} export lacks {', '.join(missing)}; fetching it from the Hub.",
+                  file=sys.stderr, flush=True)
     repo_id = source.repo_id
     try:
         info = HfApi().model_info(repo_id, revision=source.revision, files_metadata=True)
         files = {file.rfilename: file.size for file in info.siblings}
-        filename = _select_model(files, source.directory)
+        filename = _select_model(files, source.directory, source.vision)
         _check_servable(filename, f"{version!r} export {filename!r}")
-        required = _export_files(filename, files, dflash=source.dflash)
+        required = _export_files(filename, files, dflash=source.dflash, draft=source.dflash_draft)
         if source.files is not None:
             declared = [str(PurePosixPath(source.directory) / name) for name in source.files]
             # The declared list names the draft to fetch, if any; other drafts next to it are ignored.
@@ -372,10 +538,29 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
                 raise ValueError(f"Model catalog files do not match export {source.directory!r}.")
             required = [filename, *[name for name in declared if name != filename]]
 
+        digests = {
+            str(PurePosixPath(source.directory) / name): digest for name, digest in (source.sha256 or {}).items()
+        }
+        hub_digests = {file.rfilename: getattr(getattr(file, "lfs", None), "sha256", None) for file in info.siblings}
+        for name in required:
+            # The Hub's own record of the file must match the catalog before anything downloads.
+            if name in digests and isinstance(hub_digests.get(name), str) and hub_digests[name] != digests[name]:
+                raise ValueError(f"{repo_id} {name} at {info.sha} does not match the model catalog's SHA-256.")
         print(f"Downloading {source.directory} ({_download_size(required, files)})", flush=True)
-        model = Path(hf_hub_download(repo_id, filename, revision=info.sha, force_download=force))
-        for companion in required[1:]:
-            hf_hub_download(repo_id, companion, revision=info.sha, force_download=force)
+        paths = [Path(hf_hub_download(repo_id, name, revision=info.sha, force_download=force)) for name in required]
+        model = paths[0]
+        for name, path in zip(required, paths):
+            if name in digests:
+                print(f"Verifying {PurePosixPath(name).name}", flush=True)
+                if _sha256(path) != digests[name]:
+                    _discard(path)
+                    retry = (
+                        "Check the model catalog's pin for this file." if force
+                        else "Run pull again to download it afresh; if it fails again, check the catalog's pin."
+                    )
+                    raise ValueError(
+                        f"Downloaded {name} does not match the model catalog's SHA-256; the copy was removed. {retry}"
+                    )
     except RevisionNotFoundError as error:
         raise ValueError(
             f"{version} export {source.directory!r} is not available: "
@@ -403,6 +588,50 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
     # Record exactly what was fetched, so removal and serve use those files and no neighbors.
     _save_default(model, source, [PurePosixPath(name).name for name in required])
     return model
+
+
+def _snapshot_root(model: Path, source: ModelSource) -> Path:
+    """The snapshot folder that holds model, the export's model file under source.directory."""
+    return model.parents[len(PurePosixPath(source.directory).parts)]
+
+
+def _cached_files_match(source: ModelSource, paths: list[Path], snapshot: Path) -> bool:
+    """Check pinned files already in the cache; a copy that differs is removed so pull downloads it again."""
+    pinned = {PurePosixPath(source.directory) / name: digest for name, digest in (source.sha256 or {}).items()}
+    match = True
+    for path in paths:
+        try:
+            # The file's place in the snapshot, not a suffix of its path, names its pin.
+            relative = PurePosixPath(path.relative_to(snapshot).as_posix())
+        except ValueError:
+            relative = None
+        digest = pinned.get(relative) if relative is not None else None
+        if digest is None:
+            continue
+        print(f"Verifying {path.name}", flush=True)
+        if _sha256(path) != digest:
+            print(f"Cached {path.name} does not match the model catalog's SHA-256; downloading it again.", flush=True)
+            _discard(path)
+            match = False
+    return match
+
+
+def _discard(path: Path) -> None:
+    """Remove a cached file: a Hub snapshot link and the blob it points to, or a plain file."""
+    if path.is_symlink():
+        blob = path.resolve()
+        path.unlink()
+        blob.unlink(missing_ok=True)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        while chunk := file.read(1 << 24):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _save_default(model: Path, source: ModelSource, files: list[str] | None = None) -> None:

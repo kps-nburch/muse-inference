@@ -28,6 +28,8 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(download, "default_model_file", lambda: state)
     snapshot = tmp_path / "cache" / "snapshots" / ("a" * 40)
     monkeypatch.setattr(download, "snapshot_download", Mock(side_effect=LocalEntryNotFoundError("not cached")))
+    # Nothing is cached file by file either, so no test reads the real Hub cache.
+    monkeypatch.setattr(download, "try_to_load_from_cache", lambda *args, **kwargs: None)
 
     payloads = {}
 
@@ -1154,6 +1156,10 @@ local:
       default_variant: glimmer-cuda
       variants:
         glimmer-cuda: {repo_id: owner/pte, revision: abc123, directory: glimmer-cuda}
+    native:
+      platform: linux-x86_64
+      default_variant: glimmer-native
+      variants:
         glimmer-native: {repo_id: owner/ptn, revision: abc123, directory: glimmer-native, files: [glimmer-native.ptn]}
     metal:
       platform: darwin-arm64
@@ -1162,6 +1168,8 @@ local:
         glimmer-native: {repo_id: owner/ptn, revision: abc123, directory: glimmer-native, files: [glimmer-native.ptn]}
 """)
     monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    # These exports are .ptn: pull them as the ROCm build, whose worker runs the native engine.
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
     return path
 
 
@@ -1193,18 +1201,104 @@ def test_a_ptn_export_ignores_pte_companions_beside_it(hub, ptn_catalog):
     assert download.default_model().path == hub.snapshot / filename
 
 
-def test_the_rocm_build_pulls_only_ptn_exports(hub, ptn_catalog, monkeypatch, capsys):
+@pytest.mark.parametrize(("backend", "default", "refused", "error"), [
+    # The ROCm worker runs only the native engine: pull takes the .ptn group's default.
+    ("rocm", "glimmer-native/glimmer-native.ptn", "glimmer-cuda",
+     "This ROCm build serves .ptn exports, and 'local' variant 'glimmer-cuda' for linux-x86_64 is not one"),
+    # The CUDA wheel keeps the .pte, and a .ptn is refused before anything downloads.
+    ("cuda", "glimmer-cuda/glimmer-cuda.pte", "glimmer-native",
+     "This installation cannot serve 'local' variant 'glimmer-native' for linux-x86_64: it is a .ptn export"),
+    (None, "glimmer-cuda/glimmer-cuda.pte", "glimmer-native", "Install the +rocm10.0 wheel from GitHub Releases"),
+])
+def test_pull_takes_the_default_the_installation_can_serve(hub, ptn_catalog, monkeypatch, capsys, backend, default, refused, error):
     monkeypatch.setattr(download.platform, "system", lambda: "Linux")
     monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    monkeypatch.setattr(download, "installed_backend", lambda: backend)
     files(hub, "glimmer-native/glimmer-native.ptn", "glimmer-cuda/glimmer-cuda.pte", "README.md")
-    # The platform's default is the CUDA .pte, which the ROCm worker cannot run.
-    assert main(["pull", "local"]) == 1
-    err = capsys.readouterr().err
-    assert "This ROCm build serves .ptn exports, and 'local' export 'glimmer-cuda/glimmer-cuda.pte' is not one" in err
+    assert main(["pull", "local"]) == 0
+    assert hub.fetch.call_args_list[0].args[1] == default
+    hub.fetch.reset_mock()
+    hub.api.model_info.reset_mock()
+    assert main(["pull", "local", "--variant", refused]) == 1
+    assert error in capsys.readouterr().err
+    hub.api.model_info.assert_not_called()
     hub.fetch.assert_not_called()
-    assert main(["pull", "local", "--variant", "glimmer-native"]) == 0
-    assert "Selected artifact: glimmer-native.ptn" in capsys.readouterr().out
+
+
+def test_no_servable_default_is_refused_before_download(hub, ptn_catalog, monkeypatch, capsys):
+    # The Mac worker runs .pte exports; this catalog offers it only a .ptn.
+    monkeypatch.setattr(download.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(download.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(download, "installed_backend", lambda: None)
+    assert main(["pull", "local"]) == 1
+    assert "it is a .ptn export, and this worker lacks ExecuTorch's native backend" in capsys.readouterr().err
+    hub.api.model_info.assert_not_called()
+
+
+@pytest.mark.parametrize(("backend", "labels"), [
+    ("rocm", {"glimmer-native": "[recommended]", "glimmer-cuda": "[needs a .pte backend]"}),
+    ("cuda", {"glimmer-cuda": "[recommended]", "glimmer-native": "[needs the native backend]"}),
+])
+def test_list_marks_what_this_installation_serves(hub, ptn_catalog, monkeypatch, capsys, backend, labels):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: backend)
+    assert main(["pull", "--list"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    for variant, label in labels.items():
+        assert any(line.strip() == f"{variant} {label}" for line in lines), lines
+
+
+@pytest.mark.parametrize(("backends", "error"), [
+    ("""
+    cuda: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, files: [a.pte]}}}
+    native: {platform: linux-x86_64, default_variant: b, variants: {b: {repo_id: o/r, revision: x, directory: b, files: [b.ptn]}}}
+""", None),
+    ("""
+    one: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, files: [a.ptn]}}}
+    two: {platform: linux-x86_64, default_variant: b, variants: {b: {repo_id: o/r, revision: x, directory: b, files: [b.ptn]}}}
+""", "Multiple native backends configured for linux-x86_64"),
+    ("""
+    cuda: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, files: [a.pte]}, b: {repo_id: o/r, revision: x, directory: b, files: [b.ptn]}}}
+""", "mixes .pte and .ptn exports"),
+    ("""
+    cuda: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, files: [a.pte]}}}
+    native: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, files: [a.ptn]}}}
+""", "Variant 'a' appears in two backends for linux-x86_64"),
+    ("""
+    native: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, files: [a.ptn], sha256: {a.ptn: ABC}}}}
+""", "sha256 must map declared export files"),
+    ("""
+    native: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, files: [a.ptn, dflash.ptn], dflash: true, dflash_draft: dflash2.ptn}}}
+""", "dflash_draft must be one of"),
+    ("""
+    native: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, files: [a.ptn, dflash2.ptn], dflash_draft: dflash2.ptn}}}
+""", "dflash_draft must be one of"),
+    ("""
+    native: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, dflash: true, dflash_draft: other.ptn}}}
+""", "dflash_draft must be one of"),
+    ("""
+    native: {platform: linux-x86_64, default_variant: a, variants: {a: {repo_id: o/r, revision: x, directory: a, files: [a.ptn], sha256: {b.ptn: '""" + "0" * 64 + """'}}}}
+""", "sha256 must map declared export files"),
+])
+def test_backend_groups_are_one_per_platform_and_engine(tmp_path, monkeypatch, backends, error):
+    path = tmp_path / "models.yaml"
+    path.write_text("local:\n  backends:" + backends)
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    if error:
+        with pytest.raises(ValueError, match=error):
+            model_catalog.load_catalog()
+    else:
+        model = model_catalog.load_catalog().models["local"]
+        assert model.defaults_for("linux-x86_64") == ["a", "b"]
+        assert model.default_for("linux-x86_64", {"native"}) == "b"
+
+
+def test_every_bundled_export_pins_a_commit():
+    for model in model_catalog.load_catalog().models.values():
+        for sources in model.variants.values():
+            for source in sources.values():
+                assert len(source.revision) == 40 and all(c in "0123456789abcdef" for c in source.revision), source
 
 
 def test_the_cuda_build_refuses_a_ptn_export_before_saving_it(hub, ptn_catalog, monkeypatch, capsys):
@@ -1215,7 +1309,7 @@ def test_the_cuda_build_refuses_a_ptn_export_before_saving_it(hub, ptn_catalog, 
     hub.state.parent.mkdir(parents=True, exist_ok=True)
     hub.state.write_text("/previous/model.pte\n")
     assert main(["pull", "local", "--variant", "glimmer-native"]) == 1
-    assert "This CUDA build serves .pte exports, and 'local' variant 'glimmer-native'" in capsys.readouterr().err
+    assert "This installation cannot serve 'local' variant 'glimmer-native' for linux-x86_64: it is a .ptn export" in capsys.readouterr().err
     hub.fetch.assert_not_called()
     assert hub.state.read_text() == "/previous/model.pte\n"
 
@@ -1240,10 +1334,16 @@ local:
   backends:
     cuda:
       platform: linux-x86_64
+      default_variant: drafted
+      variants:
+        drafted: {repo_id: owner/repo, revision: abc123, directory: drafted, files: [target.pte, dflash.ptn]}
+    native:
+      platform: linux-x86_64
       default_variant: listed
       variants:
         listed: {repo_id: owner/repo, revision: abc123, directory: listed}
-        drafted: {repo_id: owner/repo, revision: abc123, directory: drafted, files: [target.pte, dflash.ptn]}
+        # A group's engine comes from the variants that declare files; listed takes the native engine.
+        pinned: {repo_id: owner/repo, revision: abc123, directory: listed, files: [glimmer.ptn]}
 """)
     monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
     files(hub, "listed/glimmer.ptn", "listed/dflash.ptn", "drafted/target.pte", "drafted/dflash.ptn")
@@ -1309,8 +1409,10 @@ local:
         glimmer-solo: {repo_id: owner/ptn, revision: abc123, directory: glimmer-solo, files: [glimmer.ptn]}
         glimmer-plain: {repo_id: owner/ptn, revision: abc123, directory: glimmer-plain}
         glimmer-declared2: {repo_id: owner/ptn, revision: abc123, directory: glimmer-declared2, dflash: true, files: [glimmer.ptn, dflash2.ptn]}
+        glimmer-pick2: {repo_id: owner/ptn, revision: abc123, directory: glimmer-pick2, dflash: true, dflash_draft: dflash2.ptn}
 """)
     monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
     return path
 
 
@@ -1322,6 +1424,8 @@ local:
     # A declared list wins: drafts next to the export that it does not name are ignored.
     ("glimmer-solo", ["glimmer.ptn"]),
     ("glimmer-declared2", ["glimmer.ptn", "dflash2.ptn"]),
+    # A variant that names its draft fetches that one, whatever else sits next to the export.
+    ("glimmer-pick2", ["glimmer.ptn", "dflash2.ptn"]),
 ])
 def test_pull_fetches_only_the_draft_serve_uses(hub, dflash_catalog, variant, fetched):
     files(hub, *(f"{variant}/{name}" for name in ("glimmer.ptn", "dflash.ptn", "dflash2.ptn")))
@@ -1349,6 +1453,32 @@ def test_pull_fetches_the_dflash_draft_and_serves_with_it(hub, dflash_catalog, m
     assert served == model and settings.dflash and settings.dflash_n_draft == 0
     options = glimmer.server_options(served, settings)
     assert options[options.index("--dflash-draft") + 1] == str(model.with_name("dflash.ptn"))
+
+
+def test_list_marks_only_the_variant_serve_uses_when_variants_share_a_model(hub, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "shared-models.yaml"
+    path.write_text("""
+local:
+  backends:
+    metal:
+      platform: darwin-arm64
+      default_variant: drafted
+      variants:
+        drafted: {repo_id: owner/ptn, revision: abc123, directory: shared, files: [glimmer.ptn, dflash.ptn], dflash: true, dflash_draft: dflash.ptn}
+        drafted2: {repo_id: owner/ptn, revision: abc123, directory: shared, files: [glimmer.ptn, dflash2.ptn], dflash: true, dflash_draft: dflash2.ptn}
+        plain: {repo_id: owner/ptn, revision: abc123, directory: shared, files: [glimmer.ptn]}
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    files(hub, "shared/glimmer.ptn", "shared/dflash.ptn", "shared/dflash2.ptn")
+    download.snapshot_download.side_effect = None
+    download.snapshot_download.return_value = str(hub.snapshot)
+    for variant in ("drafted", "drafted2", "plain", "drafted"):
+        assert main(["pull", "local", "--variant", variant]) == 0
+        capsys.readouterr()
+        assert main(["pull", "--list"]) == 0
+        lines = [line.split() for line in capsys.readouterr().out.splitlines()]
+        assert [line[0] for line in lines if line and line[-1] == "[selected]"] == [variant], lines
 
 
 def test_discovered_variant_selects_the_model_and_fetches_its_draft(hub, dflash_catalog):
@@ -1444,3 +1574,475 @@ def test_serve_uses_the_draft_the_selection_fetched(hub, monkeypatch, tmp_path):
     assert main(["serve", "--dflash-draft", str(explicit)]) == 0
     options = glimmer.server_options(*serve.call_args.args[:2])
     assert options[options.index("--dflash-draft") + 1] == str(explicit)
+
+
+def pinned_catalog(tmp_path, monkeypatch, payload, repo="owner/ptn", backend="rocm"):
+    """A local catalog whose one native variant pins pinned/pinned.ptn to the SHA-256 of payload."""
+    import hashlib
+
+    path = tmp_path / "pinned.yaml"
+    path.write_text(f"""
+local:
+  backends:
+    native:
+      platform: linux-x86_64
+      default_variant: pinned
+      variants:
+        pinned: {{repo_id: {repo}, revision: {"a" * 40}, directory: pinned, files: [pinned.ptn], sha256: {{pinned.ptn: {hashlib.sha256(payload).hexdigest()}}}}}
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: backend)
+    return hashlib.sha256(payload).hexdigest()
+
+
+def test_a_mismatched_download_is_removed_and_downloaded_again(hub, tmp_path, monkeypatch, capsys):
+    good = b"native export"
+    digest = pinned_catalog(tmp_path, monkeypatch, good)
+    hub.info.siblings = [SimpleNamespace(rfilename="pinned/pinned.ptn", size=len(good), lfs=SimpleNamespace(sha256=digest))]
+    hub.payloads["pinned/pinned.ptn"] = b"corrupted in transit"
+    assert main(["pull", "local"]) == 1
+    err = capsys.readouterr().err
+    assert "the copy was removed. Run pull again" in err and "--force" not in err
+    assert not (hub.snapshot / "pinned/pinned.ptn").exists()
+    # The snapshot is in the cache now, so a plain pull checks it before using it.
+    download.snapshot_download.side_effect = None
+    download.snapshot_download.return_value = str(hub.snapshot)
+    hub.payloads["pinned/pinned.ptn"] = good
+    assert main(["pull", "local"]) == 0
+    assert hub.fetch.call_count == 2
+    assert (hub.snapshot / "pinned/pinned.ptn").read_bytes() == good
+    assert download.default_model().path == hub.snapshot / "pinned/pinned.ptn"
+
+
+def test_a_cached_file_that_no_longer_matches_is_downloaded_again(hub, tmp_path, monkeypatch, capsys):
+    good = b"native export"
+    digest = pinned_catalog(tmp_path, monkeypatch, good)
+    hub.info.siblings = [SimpleNamespace(rfilename="pinned/pinned.ptn", size=len(good), lfs=SimpleNamespace(sha256=digest))]
+    hub.payloads["pinned/pinned.ptn"] = good
+    assert main(["pull", "local"]) == 0
+    (hub.snapshot / "pinned/pinned.ptn").write_bytes(b"changed on disk")
+    download.snapshot_download.side_effect = None
+    download.snapshot_download.return_value = str(hub.snapshot)
+    assert main(["pull", "local"]) == 0
+    assert "Cached pinned.ptn does not match the model catalog's SHA-256" in capsys.readouterr().out
+    assert hub.fetch.call_count == 2
+    assert (hub.snapshot / "pinned/pinned.ptn").read_bytes() == good
+
+
+def test_a_forced_pull_that_still_mismatches_points_at_the_pin(hub, tmp_path, monkeypatch, capsys):
+    good = b"native export"
+    digest = pinned_catalog(tmp_path, monkeypatch, good)
+    hub.info.siblings = [SimpleNamespace(rfilename="pinned/pinned.ptn", size=len(good), lfs=SimpleNamespace(sha256=digest))]
+    hub.payloads["pinned/pinned.ptn"] = b"wrong upload"
+    assert main(["pull", "local", "--force"]) == 1
+    err = capsys.readouterr().err
+    assert "Check the model catalog's pin for this file." in err and "Run pull again" not in err
+
+
+def test_an_export_this_installation_cannot_serve_is_still_removed_by_name(cached_export, tmp_path, monkeypatch, capsys):
+    # A .ptn pulled with the ROCm wheel stays removable after switching to a CUDA or Mac installation.
+    pinned_catalog(tmp_path, monkeypatch, b"ptn", repo="owner/repo", backend=None)
+    model, blob = cached_export.add("pinned/pinned.ptn", "ptn")
+    monkeypatch.setattr(download, "snapshot_download", lambda *args, **kwargs: str(cached_export.snapshot))
+    assert main(["pull", "local", "--variant", "pinned", "--remove"]) == 0
+    assert not model.exists() and not model.is_symlink() and not blob.exists()
+
+
+@pytest.mark.parametrize("damage", [None, "hub record", "downloaded bytes"])
+def test_pull_checks_the_catalogs_sha256(hub, tmp_path, monkeypatch, capsys, damage):
+    import hashlib
+
+    good = b"native export"
+    digest = hashlib.sha256(good).hexdigest()
+    path = tmp_path / "pinned.yaml"
+    path.write_text(f"""
+local:
+  backends:
+    native:
+      platform: linux-x86_64
+      default_variant: pinned
+      variants:
+        pinned: {{repo_id: owner/ptn, revision: {"a" * 40}, directory: pinned, files: [pinned.ptn], sha256: {{pinned.ptn: {digest}}}}}
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    recorded = "0" * 64 if damage == "hub record" else digest
+    hub.info.siblings = [SimpleNamespace(rfilename="pinned/pinned.ptn", size=len(good), lfs=SimpleNamespace(sha256=recorded))]
+    hub.payloads["pinned/pinned.ptn"] = b"tampered" if damage == "downloaded bytes" else good
+    result = main(["pull", "local"])
+    output = capsys.readouterr()
+    if damage is None:
+        assert result == 0 and "Verifying pinned.ptn" in output.out
+        assert download.default_model().path == hub.snapshot / "pinned/pinned.ptn"
+        # The digests stay with the download: serve starts from the pinned selection.
+        serve = Mock()
+        monkeypatch.setattr(runtime, "serve", serve)
+        assert main(["serve"]) == 0
+        assert serve.call_args.args[0] == hub.snapshot / "pinned/pinned.ptn"
+        return
+    assert result == 1 and "does not match the model catalog's SHA-256" in output.err
+    assert download.default_model() is None
+    if damage == "hub record":
+        hub.fetch.assert_not_called()
+
+
+def test_the_rocm_build_pulls_the_native_export_of_glimmer(monkeypatch):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    source = download._model_source("glimmer")
+    assert source.directory == "muse-glimmer-k-quant-17G-128K-native"
+    assert source.files == ["muse-glimmer-k-quant-17G-128K-native.ptn", "vision.ptn", "dflash.ptn"]
+    assert source.dflash and source.dflash_n_draft == 7 and set(source.sha256) == set(source.files)
+    assert source.vision == "vision.ptn"
+    # The CUDA wheel keeps its .pte default.
+    monkeypatch.setattr(download, "installed_backend", lambda: "cuda")
+    assert download._model_source("glimmer").directory.endswith("-cuda")
+
+
+@pytest.mark.parametrize(("variant", "draft"), [
+    ("muse-glimmer-k-quant-17G-128K-native", "dflash.ptn"),
+    ("muse-glimmer-k-quant-17G-128K-native-dflash2", "dflash2.ptn"),
+])
+def test_each_native_variant_serves_with_its_own_draft(hub, monkeypatch, variant, draft):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    # The bundled entry's files and digests, with the placeholder revision swapped for a pin.
+    source = download._model_source("glimmer", variant)
+    folder = source.directory
+    names = [f"{folder}/{name}" for name in (
+        "muse-glimmer-k-quant-17G-128K-native.ptn", "dflash.ptn", "dflash2.ptn", "vision.ptn")]
+    files(hub, *names)
+    monkeypatch.setattr(download, "_sha256", lambda path: dict(zip(names, [
+        "1281f2dfaa462b36f56cbf1c63095e56c67c2cf8e75028c6b22a239d6ac6972f",
+        "388d08cd2e0cb0784e5c16db9bf5e3d651f42c01417f3922e728ac1b53bf36b2",
+        "b48a7b37c032d1c4f839afeaa10ea4cbe3853209ddcc9e93e51e502e0b765304",
+        "35cb31082cf289150d32fe6e567a4645e24a1b33cc02c00d3e22569620b8b540",
+    ]))[str(path.relative_to(hub.snapshot))])
+    # Both drafts end up in the shared folder: the other variant was pulled before.
+    other = names[2] if draft == "dflash.ptn" else names[1]
+    (hub.snapshot / other).parent.mkdir(parents=True, exist_ok=True)
+    (hub.snapshot / other).write_bytes(b"other draft")
+    assert main(["pull", "glimmer", "--variant", variant]) == 0
+    assert sorted(item.args[1] for item in hub.fetch.call_args_list) == sorted([names[0], names[3], f"{folder}/{draft}"])
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    settings = serve.call_args.args[1]
+    assert settings.dflash and settings.dflash_n_draft == 7
+    assert settings.dflash_draft == str(hub.snapshot / folder / draft)
+    assert settings.native_vision_ptn == str(hub.snapshot / folder / "vision.ptn")
+
+
+def test_the_plain_native_variant_serves_without_a_draft(hub, monkeypatch, capsys):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    variant = "muse-glimmer-k-quant-17G-128K-native-plain"
+    folder = download._model_source("glimmer", variant).directory
+    base = f"{folder}/muse-glimmer-k-quant-17G-128K-native.ptn"
+    vision = f"{folder}/vision.ptn"
+    files(hub, base, vision, f"{folder}/dflash.ptn", f"{folder}/dflash2.ptn")
+    monkeypatch.setattr(download, "_sha256", lambda path: {
+        base: "1281f2dfaa462b36f56cbf1c63095e56c67c2cf8e75028c6b22a239d6ac6972f",
+        vision: "35cb31082cf289150d32fe6e567a4645e24a1b33cc02c00d3e22569620b8b540",
+    }[str(path.relative_to(hub.snapshot))])
+    # Drafts from the other variants may already sit in the shared folder.
+    for draft in ("dflash.ptn", "dflash2.ptn"):
+        (hub.snapshot / folder).mkdir(parents=True, exist_ok=True)
+        (hub.snapshot / folder / draft).write_bytes(b"draft")
+    assert main(["pull", "glimmer", "--variant", variant]) == 0
+    assert sorted(item.args[1] for item in hub.fetch.call_args_list) == sorted([base, vision])
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    settings = serve.call_args.args[1]
+    assert not settings.dflash and settings.dflash_draft is None
+    assert settings.native_vision_ptn == str(hub.snapshot / vision)
+    # It is an option, not the default: the default keeps its draft.
+    capsys.readouterr()
+    assert main(["pull", "--list"]) == 0
+    listing = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert any(line.startswith(variant) and "[recommended]" not in line for line in listing)
+    assert any(line.startswith("muse-glimmer-k-quant-17G-128K-native [recommended]") for line in listing)
+
+
+@pytest.fixture
+def shared_base(cached_export, tmp_path, monkeypatch):
+    """Three native variants sharing one base .ptn in one Hub snapshot: DFlash, DFlash2 and plain."""
+    path = tmp_path / "shared.yaml"
+    path.write_text(f"""
+local:
+  backends:
+    native:
+      platform: linux-x86_64
+      default_variant: default
+      variants:
+        default: {{repo_id: owner/repo, revision: {"a" * 40}, directory: native, files: [base.ptn, dflash.ptn], dflash: true, dflash_draft: dflash.ptn}}
+        dflash2: {{repo_id: owner/repo, revision: {"a" * 40}, directory: native, files: [base.ptn, dflash2.ptn], dflash: true, dflash_draft: dflash2.ptn}}
+        plain: {{repo_id: owner/repo, revision: {"a" * 40}, directory: native, files: [base.ptn]}}
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    monkeypatch.setattr(download, "snapshot_download", lambda *args, **kwargs: str(cached_export.snapshot))
+
+    def add(*names):
+        return {name: cached_export.add(f"native/{name}", name.split(".")[0]) for name in names}
+
+    def select(*names):
+        model = cached_export.snapshot / "native/base.ptn"
+        cached_export.state.write_text(download.PulledModel(path=model, files=list(names)).model_dump_json())
+
+    def present():
+        return {name for name in ("base.ptn", "dflash.ptn", "dflash2.ptn") if (cached_export.snapshot / "native" / name).exists()}
+
+    return SimpleNamespace(add=add, select=select, present=present, state=cached_export.state)
+
+
+# Each step removes one variant by name (or the selection, None), then lists the files left and whether the
+# selection stays. A plain variant shares only the base, so it keeps nothing on its own.
+@pytest.mark.parametrize(("downloaded", "selection", "steps"), [
+    # All three downloaded, DFlash selected: the base stays while any download or the selection uses it.
+    (["base.ptn", "dflash.ptn", "dflash2.ptn"], ["base.ptn", "dflash.ptn"], [
+        ("plain", {"base.ptn", "dflash.ptn", "dflash2.ptn"}, True),
+        ("dflash2", {"base.ptn", "dflash.ptn"}, True),
+        ("default", set(), False),
+        ("plain", set(), False),
+    ]),
+    # Only DFlash downloaded and selected: the never-pulled DFlash2 is not downloaded, plain shares the base.
+    (["base.ptn", "dflash.ptn"], ["base.ptn", "dflash.ptn"], [
+        ("dflash2", {"base.ptn", "dflash.ptn"}, True),
+        ("plain", {"base.ptn", "dflash.ptn"}, True),
+        (None, set(), False),
+    ]),
+    # No selection: DFlash2's download keeps the base when DFlash goes, and then goes last.
+    (["base.ptn", "dflash.ptn", "dflash2.ptn"], None, [
+        ("default", {"base.ptn", "dflash2.ptn"}, False),
+        ("dflash2", set(), False),
+    ]),
+    # Plain selected among all three: removing the selection keeps the base the drafts' downloads use.
+    (["base.ptn", "dflash.ptn", "dflash2.ptn"], ["base.ptn"], [
+        (None, {"base.ptn", "dflash.ptn", "dflash2.ptn"}, False),
+        ("default", {"base.ptn", "dflash2.ptn"}, False),
+        ("dflash2", set(), False),
+    ]),
+], ids=["all three, dflash selected", "dflash only", "no selection", "plain selected"])
+def test_removing_a_variant_keeps_files_other_downloads_and_the_selection_use(shared_base, capsys, downloaded, selection, steps):
+    shared_base.add(*downloaded)
+    if selection is not None:
+        shared_base.select(*selection)
+    for variant, left, selected in steps:
+        args = ["pull", "--remove"] if variant is None else ["pull", "local", "--variant", variant, "--remove"]
+        assert main(args) == 0, capsys.readouterr()
+        assert shared_base.present() == left, (variant, capsys.readouterr().out)
+        assert shared_base.state.exists() is selected, variant
+
+
+def test_a_partial_snapshot_of_the_listed_files_is_reused_without_the_hub(cached_export, monkeypatch):
+    from functools import partial
+
+    from huggingface_hub import try_to_load_from_cache
+
+    cache = cached_export
+    # The real per-file cache lookup, pointed at the temporary cache.
+    monkeypatch.setattr(download, "try_to_load_from_cache", partial(try_to_load_from_cache, cache_dir=cache.repo.parent))
+    # huggingface_hub 2.x refuses a whole-snapshot lookup when files the export does not list were never fetched.
+    monkeypatch.setattr(download, "snapshot_download", Mock(side_effect=LocalEntryNotFoundError("incomplete snapshot")))
+    model, _ = cache.add("pinned/pinned.ptn", "model")
+    draft, _ = cache.add("pinned/dflash.ptn", "draft")
+    source = download.ModelSource(repo_id="owner/repo", revision="a" * 40, directory="pinned", files=["pinned.ptn", "dflash.ptn"])
+    assert download._local_export(source) == (model, [model, draft])
+    # A file outside the export's list changes nothing.
+    cache.add("pinned/notes.txt", "notes")
+    assert download._local_export(source) == (model, [model, draft])
+    # A missing listed file is a cache miss, so pull goes to the Hub for it.
+    draft.unlink()
+    assert download._local_export(source) is None
+    # A catalog without a file list still needs the whole snapshot.
+    assert download._local_export(source.model_copy(update={"files": None})) is None
+
+
+# huggingface_hub may refuse the partial snapshot (then each listed file is looked up) or return it without the file.
+@pytest.mark.parametrize("snapshot_returned", [False, True], ids=["looked up file by file", "partial snapshot returned"])
+def test_pull_names_the_missing_file_before_going_offline(cached_export, tmp_path, monkeypatch, capsys, snapshot_returned):
+    from functools import partial
+
+    from huggingface_hub import try_to_load_from_cache
+    from huggingface_hub.errors import OfflineModeIsEnabled
+
+    path = tmp_path / "pair.yaml"
+    path.write_text(f"""
+local:
+  backends:
+    native:
+      platform: linux-x86_64
+      default_variant: pinned
+      variants:
+        pinned: {{repo_id: owner/repo, revision: {"a" * 40}, directory: pinned, files: [pinned.ptn, dflash.ptn], dflash: true}}
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    monkeypatch.setattr(download, "try_to_load_from_cache", partial(try_to_load_from_cache, cache_dir=cached_export.repo.parent))
+    if snapshot_returned:
+        monkeypatch.setattr(download, "snapshot_download", Mock(return_value=str(cached_export.snapshot)))
+    else:
+        monkeypatch.setattr(download, "snapshot_download", Mock(side_effect=LocalEntryNotFoundError("incomplete snapshot")))
+    cached_export.add("pinned/pinned.ptn", "model")
+    api = Mock()
+    api.model_info.side_effect = OfflineModeIsEnabled("offline mode is enabled")
+    monkeypatch.setattr(download, "HfApi", lambda: api)
+    assert main(["pull", "local"]) == 1
+    err = capsys.readouterr().err
+    assert "The downloaded local export lacks dflash.ptn; fetching it from the Hub." in err
+    assert "offline mode is enabled" in err
+
+
+def test_a_missing_listed_file_goes_to_the_hub_and_says_so_offline(tmp_path, monkeypatch, capsys):
+    from huggingface_hub.errors import OfflineModeIsEnabled
+
+    pinned_catalog(tmp_path, monkeypatch, b"ptn", repo="owner/repo", backend="rocm")
+    monkeypatch.setattr(download, "default_model_file", lambda: tmp_path / "default-model")
+    monkeypatch.setattr(download, "snapshot_download", Mock(side_effect=LocalEntryNotFoundError("incomplete snapshot")))
+    monkeypatch.setattr(download, "try_to_load_from_cache", lambda *args, **kwargs: None)
+    api = Mock()
+    api.model_info.side_effect = OfflineModeIsEnabled("offline mode is enabled")
+    monkeypatch.setattr(download, "HfApi", lambda: api)
+    assert main(["pull", "local", "--variant", "pinned"]) == 1
+    api.model_info.assert_called_once()
+    assert "offline mode is enabled" in capsys.readouterr().err
+
+
+@pytest.fixture
+def vision_catalog(tmp_path, monkeypatch):
+    path = tmp_path / "vision-models.yaml"
+    path.write_text(f"""
+local:
+  backends:
+    native:
+      platform: linux-x86_64
+      default_variant: with-images
+      variants:
+        with-images:
+          repo_id: owner/ptn
+          revision: {"a" * 40}
+          directory: with-images
+          files: [encoder.ptn, glimmer.ptn]
+          vision: encoder.ptn
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    return path
+
+
+def test_pull_fetches_the_vision_package_and_serve_uses_it(hub, vision_catalog, monkeypatch):
+    files(hub, "with-images/encoder.ptn", "with-images/glimmer.ptn")
+    assert main(["pull", "local"]) == 0
+    # The vision package is a .ptn too, but the catalog names it, so it is not taken for the model.
+    assert download.default_model().path == hub.snapshot / "with-images/glimmer.ptn"
+    assert sorted(item.args[1] for item in hub.fetch.call_args_list) == [
+        "with-images/encoder.ptn", "with-images/glimmer.ptn"]
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    settings = serve.call_args.args[1]
+    assert settings.native_vision_ptn == str(hub.snapshot / "with-images/encoder.ptn")
+
+
+@pytest.mark.parametrize(("variant", "error"), [
+    ("{repo_id: o/r, revision: x, directory: a, files: [a.ptn], vision: v.ptn}", "vision must be declared"),
+    ("{repo_id: o/r, revision: x, directory: a, vision: v.ptn}", "vision must be declared"),
+    ("{repo_id: o/r, revision: x, directory: a, files: [a.pte, v.ptn], vision: v.ptn}", "vision must be declared"),
+    ("{repo_id: o/r, revision: x, directory: a, files: [a.ptn, v.ptn, m.json], vision: v.ptn, vision_manifest: m.json}",
+     "vision_manifest"),
+])
+def test_a_vision_package_is_declared_in_the_files_of_a_ptn_export(tmp_path, monkeypatch, variant, error):
+    path = tmp_path / "models.yaml"
+    path.write_text(f"local:\n  backends:\n    native: {{platform: linux-x86_64, default_variant: a, variants: {{a: {variant}}}}}\n")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    with pytest.raises(ValueError, match=error):
+        model_catalog.load_catalog()
+
+
+def test_a_ptn_export_takes_a_vision_package_without_a_manifest(tmp_path, monkeypatch):
+    path = tmp_path / "models.yaml"
+    variant = "{repo_id: o/r, revision: x, directory: a, files: [a.ptn, v.ptn], vision: v.ptn}"
+    path.write_text(f"local:\n  backends:\n    native: {{platform: linux-x86_64, default_variant: a, variants: {{a: {variant}}}}}\n")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    model_catalog.load_catalog()
+
+
+def test_a_vision_package_never_decides_the_engine_or_the_model(tmp_path, monkeypatch):
+    # Listed first, a vision package must not be taken for the export's model.
+    assert model_catalog.engine_of(["vision.ptn", "base.ptn"], "vision.ptn") == "native"
+    assert model_catalog.engine_of(["vision.ptn", "model.pte"], "vision.ptn") == "pte"
+    source = download.ModelSource(
+        repo_id="o/r", revision="a" * 40, directory="d", files=["vision.ptn", "base.ptn"], vision="vision.ptn"
+    )
+    assert source.runs_on() == "native"
+    path = tmp_path / "models.yaml"
+    variant = "{repo_id: o/r, revision: x, directory: a, files: [v.ptn, a.ptn], vision: v.ptn}"
+    path.write_text(f"local:\n  backends:\n    native: {{platform: linux-x86_64, default_variant: a, variants: {{a: {variant}}}}}\n")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    checked = Mock()
+    monkeypatch.setattr(download, "_check_servable", checked)
+    download._model_source("local")
+    assert checked.call_args.args[0] == "a.ptn"
+
+
+@pytest.mark.parametrize(("files", "vision"), [
+    (["v.ptn", "a.pte"], "v.ptn"),  # a .pte export, whatever comes first
+    (["base.ptn", "v.bin"], "v.bin"),  # not a .ptn
+    (["base.ptn", "dflash.ptn"], "dflash.ptn"),  # a DFlash draft
+    (["base.ptn"], "v.ptn"),  # not listed
+], ids=["pte export", "not a ptn", "a draft", "not listed"])
+def test_vision_must_be_a_listed_ptn_package_of_a_ptn_export(files, vision):
+    with pytest.raises(ValueError, match="vision must be declared"):
+        download.ModelSource(repo_id="o/r", revision="a" * 40, directory="d", files=files, vision=vision)
+
+
+def test_cached_digests_match_on_the_path_inside_the_snapshot(cached_export, capsys):
+    import hashlib
+
+    snapshot = cached_export.snapshot
+    good, _ = cached_export.add("pinned/model.ptn", "model")
+    # Same file name and a path ending in the pinned path, but another folder: no pin applies to it.
+    other, _ = cached_export.add("xpinned/model.ptn", "other")
+    pin = {"model.ptn": hashlib.sha256(b"model").hexdigest()}
+    source = download.ModelSource(repo_id="owner/repo", revision="a" * 40, directory="pinned", files=["model.ptn"], sha256=pin)
+    assert download._cached_files_match(source, [good, other], snapshot)
+    assert good.exists() and other.exists()
+    # A pinned file whose bytes differ is removed so pull downloads it again (failing control).
+    wrong = source.model_copy(update={"sha256": {"model.ptn": "0" * 64}})
+    assert not download._cached_files_match(wrong, [good, other], snapshot)
+    assert not good.exists() and other.exists()
+    assert download._snapshot_root(snapshot / "pinned/model.ptn", source) == snapshot
+
+
+def test_removing_a_variant_names_a_variant_it_leaves_incomplete(shared_base, capsys):
+    # Only the DFlash variant was pulled; the plain variant's one file is part of it, so it cannot show it was
+    # pulled on its own: removing DFlash deletes the base too, and says the plain variant is no longer complete.
+    shared_base.add("base.ptn", "dflash.ptn")
+    assert main(["pull", "local", "--variant", "default", "--remove"]) == 0
+    out = capsys.readouterr().out
+    assert shared_base.present() == set()
+    assert "No longer complete: local plain" in out
+    # Removing a variant that leaves no other one incomplete says nothing of the kind (control).
+    shared_base.add("base.ptn", "dflash.ptn", "dflash2.ptn")
+    assert main(["pull", "local", "--variant", "dflash2", "--remove"]) == 0
+    out = capsys.readouterr().out
+    assert shared_base.present() == {"base.ptn", "dflash.ptn"}
+    assert "No longer complete" not in out
