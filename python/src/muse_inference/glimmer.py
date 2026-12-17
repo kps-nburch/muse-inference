@@ -15,7 +15,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import NamedTuple
 
-from ._pte import has_vision_encoder, helion_attention_capability
+from ._pte import has_vision_encoder
 from .catalog import DFLASH_DRAFTS
 from .config import Settings
 from .resources import installed_backend, installed_rocm_version, native_dir, resource_path
@@ -287,59 +287,14 @@ HELION_CACHE_KERNELS_ENV = "ET_MLX_ENABLE_HELION_CACHE_KERNELS"
 #: the operator's linears it carries beside them otherwise. Each app starts its
 #: worker with it set from its device_optimized_linears setting.
 HELION_LINEAR_KERNELS_ENV = "ET_MLX_ENABLE_HELION_LINEAR_KERNELS"
-
-
-#: ExecuTorch's historical name selects the entire CUDA prefill method, including
-#: any Helion GEMMs. Keep the worker ABI independent of the public setting name.
-CUDA_HELION_ATTENTION_ENV = "ET_CUDA_ENABLE_HELION_ATTENTION"
-#: The GPUs of the compute capabilities CUDA exports carry Helion kernels for.
-HELION_GPUS = {(12, 0): "RTX 5090 / 5080", (8, 9): "RTX 4090"}
-
-
-def cuda_capability() -> tuple[int, int] | None:
-    """The compute capability of this host's NVIDIA GPUs, from nvidia-smi; None when it cannot
-    tell, or the GPUs differ (the worker's GPU then depends on the visible-device order)."""
-    try:
-        result = subprocess.run(
-            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    capabilities = {line.strip() for line in result.stdout.splitlines() if line.strip()}
-    if result.returncode or len(capabilities) != 1:
-        return None
-    match = re.fullmatch(r"(\d+)\.(\d+)", capabilities.pop())
-    return (int(match.group(1)), int(match.group(2))) if match else None
-
-
-def describe_capability(capability: tuple[int, int]) -> str:
-    gpus = HELION_GPUS.get(capability)
-    return f"{capability[0]}.{capability[1]}" + (f" ({gpus})" if gpus else "")
-
-
-def helion_kernel_mismatch(model: Path, settings: Settings) -> str | None:
-    """Explain a CUDA architecture fallback only when Helion kernels were enabled."""
-    if model.suffix != ".pte" or platform.system() != "Linux" or not settings.helion_kernels:
-        return None
-    try:
-        with model.open("rb") as file:
-            exported = helion_attention_capability(file)
-    except (OSError, ValueError):
-        return None
-    if exported is None or (local := cuda_capability()) is None or exported == local[0] * 10 + local[1]:
-        return None
-    return (
-        f"{model.name} carries Helion kernels for compute capability "
-        f"{describe_capability(divmod(exported, 10))}, and this GPU's is {describe_capability(local)}: "
-        "it serves with its default kernels on this GPU."
-    )
+#: The CUDA worker selects one prefill method for attention and any Helion GEMMs.
+CUDA_HELION_KERNELS_ENV = "ET_CUDA_ENABLE_HELION_ATTENTION"
 
 
 def worker_environment(settings: Settings) -> dict[str, str] | None:
-    """Set one CUDA method switch or independent Mac attention and linear switches per worker."""
+    """Set kernel options for this worker without changing the server environment."""
     if platform.system() == "Linux":
-        return {**os.environ, CUDA_HELION_ATTENTION_ENV: "1" if settings.helion_kernels else "0"}
+        return {**os.environ, CUDA_HELION_KERNELS_ENV: "1" if settings.helion_kernels else "0"}
     if platform.system() != "Darwin":
         return None
     return {
@@ -634,12 +589,11 @@ def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_s
 
     if model.suffix == ".ptn" and not native_serving_supported():
         raise ValueError("This installation cannot serve .ptn models: its worker lacks ExecuTorch's native backend.")
-    worker_env = worker_environment(settings)
-    if mismatch := helion_kernel_mismatch(model, settings):
-        print(f"muse-inference: {mismatch}", file=sys.stderr)
     if model.suffix == ".ptn" and platform.system() == "Linux":
-        worker_env = use_rocm_runtime(worker_env)
+        worker_env = use_rocm_runtime(None)
         settings = resolve_native_device(settings, worker_env)
+    else:
+        worker_env = worker_environment(settings)
     options = [*server_options(model, settings), "--api-dialect", api_dialect]
     if evict_idle_sessions:
         options.append("--evict-idle-sessions")

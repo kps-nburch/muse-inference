@@ -94,23 +94,6 @@ def _check_servable(model: str, export: str) -> None:
         raise ValueError(f"This CUDA build serves .pte exports, and {export} is not one.")
 
 
-def _check_cuda_capability(source: ModelSource, export: str) -> None:
-    """Warn when an export's Helion kernels were compiled for another GPU architecture than this host's."""
-    if source.cuda_capability is None:
-        return
-    from .glimmer import cuda_capability, describe_capability
-
-    local = cuda_capability()
-    if local is None or source.cuda_capability == f"{local[0]}.{local[1]}":
-        return
-    exported = tuple(int(part) for part in source.cuda_capability.split("."))
-    print(
-        f"muse-inference: {export} carries Helion kernels for compute capability {describe_capability(exported)}, "
-        f"and this GPU's is {describe_capability(local)}: it serves with its default kernels on this GPU.",
-        file=sys.stderr,
-    )
-
-
 def missing_model_hint() -> str:
     """What serve asks for when no model is set or pulled: this build's catalog route or a local model."""
     if installed_backend() == "rocm":
@@ -367,7 +350,6 @@ def _select_model(files: dict[str, int | None], directory: str) -> str:
 
 def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
     source = _model_source(version, variant)
-    _check_cuda_capability(source, f"{version!r} export {source.directory!r}")
     if not force and source.files is not None:
         local = _local_export(source)
         if local is not None and all(p.is_file() for p in local[1]):

@@ -1,6 +1,6 @@
 """Small ET12 fixtures compiled with flatc 24.3.25, not a copy of the reader's layout.
 
-To reproduce a fixture, put the JSON in its docstring in model.json and run:
+To reproduce either fixture, put the JSON in its docstring in model.json and run:
     flatc -b third-party/executorch/schema/program.fbs model.json
     xxd -p model.pte
 """
@@ -41,18 +41,4 @@ def text_pte():
         75780000 08000e00 04000800 08000000 2c000000 0c000000 00000600 08000400
         06000000 04000000 0e000000 76697369 6f6e5f65 6e636f64 65720000 07000000
         666f7277 61726400
-    """)
-
-
-@pytest.fixture
-def helion_pte():
-    """{"execution_plan":[{"name":"forward_others_helion"},{"name":"get_helion_attention_capability","values":[{"val_type":"Int","val":{"int_val":120}}],"outputs":[0]}]}"""
-    return bytes.fromhex("""
-        14000000 45543132 00000000 08000800 00000400 08000000 04000000 02000000
-        8c000000 14000000 00000e00 10000400 00000800 00000c00 0e000000 44000000
-        10000000 04000000 01000000 00000000 01000000 0c000000 08000e00 07000800
-        08000000 00000002 0c000000 00000600 0c000400 06000000 78000000 00000000
-        1f000000 6765745f 68656c69 6f6e5f61 7474656e 74696f6e 5f636170 6162696c
-        69747900 00000600 08000400 06000000 04000000 15000000 666f7277 6172645f
-        6f746865 72735f68 656c696f 6e000000
     """)

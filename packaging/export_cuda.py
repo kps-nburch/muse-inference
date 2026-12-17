@@ -1,9 +1,4 @@
-"""Export the 128K text-only solo model with the package's ExecuTorch revision.
-
-Use --helion-attention for attention alone. For 8da4w, add --helion-q4-gemm
-for int4 x int8 GEMMs. Export one half on each GPU and combine them with
---merge. GGUF variants are per architecture; NVFP4 requires an SM120 GPU.
-"""
+"""Export the 17G text-only solo model with the package's ExecuTorch revision."""
 
 from __future__ import annotations
 
@@ -17,21 +12,26 @@ import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_REPO = "meta-models/Muse-Glimmer-30B-GGUF"
 SOURCE_REVISION = "b44f1072cf75e918a1b82a3a17b45c4389b076e7"
+SOURCE_FILE = "Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf"
 SOURCE_BYTES = 16756683904
 SOURCE_SHA256 = "4cc57c0f51040a226e5a72cc47b7613f7772950e460a665f7083de89f183f60e"
-VARIANTS = {
-    "gguf": "muse-glimmer-k-quant-17G-128K-text-solo-cuda",
-    "8da4w": "muse-glimmer-8da4w-128K-text-solo-cuda",
-    "nvfp4": "muse-glimmer-nvfp4-128K-text-solo-cuda",
-}
-MODULE = "executorch.examples.models.muse_glimmer.export.cuda_artifacts"
+VARIANT = "muse-glimmer-k-quant-17G-128K-text-solo-cuda"
+MODULE = "executorch.examples.models.muse_glimmer.export.export_solo"
+# Exported step width (export_solo --max-step-tokens). The worker prefills prompts in chunks of this
+# width minus its decode reservation, so long prompts take few, wide steps.
 MAX_STEP_TOKENS = 4096
+
+
+def file_info(path: Path) -> dict:
+    with path.open("rb") as handle:
+        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+    return {"file": path.name, "bytes": path.stat().st_size, "sha256": digest}
 
 
 def prepare_sdk(source: Path, env: dict[str, str]) -> None:
@@ -67,139 +67,133 @@ def prepare_sdk(source: Path, env: dict[str, str]) -> None:
     )
 
 
-def check_export_environment(source: Path) -> None:
-    import torch
-
-    if platform.system() != "Linux" or not torch.cuda.is_available():
-        raise RuntimeError("Export requires Linux with a CUDA GPU.")
-    expected = runpy.run_path(str(source / "torch_pin.py"))["TORCH_VERSION"]
-    if torch.__version__.split("+")[0] != expected or torch.version.cuda != "13.2":
-        raise RuntimeError(f"Export requires torch {expected}+cu132; found {torch.__version__}")
-
-
-def variant(plan: dict, helion_attention: bool) -> str:
-    name = VARIANTS[plan["scheme"]]
-    if plan["fat_half"]:
-        return f"{name}-half-{plan['fat_half']}"
-    if helion_attention:
-        return f"{name}-helion-{plan['architecture']}"
-    return name
-
-
-def create_artifact(
-    output_dir: Path | None = None,
-    *,
-    checkpoint: Path | None = None,
-    merge: Sequence[Path] | None = None,
+def export(
+    checkpoint: Path,
+    output: Path,
     forward_sizes: str = "1,4",
+    *,
     kv_layout: str = "sequence",
     max_kv_seqs: int = 16,
     max_cells: int = 131072,
     max_step_tokens: int = MAX_STEP_TOKENS,
-    helion_attention: bool = False,
-    helion_q4_gemm: bool = False,
-    nvfp4_attn_act: str | None = None,
-) -> Path:
+) -> None:
+    import torch
+
+    if platform.system() != "Linux" or not torch.cuda.is_available():
+        raise RuntimeError("Export requires Linux with a CUDA GPU.")
     acquisition = runpy.run_path(str(ROOT / "packaging/source.py"))
     source = acquisition["source_checkout"]()
-    pin = acquisition["source_metadata"]()
-    env = {**os.environ, "PYTHONPATH": str(source / "src"), "PYTHONUNBUFFERED": "1"}
-    command = [sys.executable, "-m", MODULE]
-    release = {"executorch_repository": pin["repository"]}
-    if merge is not None:
-        command.extend(["--merge", *(str(path.expanduser().resolve()) for path in merge)])
-        name = VARIANTS["8da4w"]
-    else:
-        assert checkpoint is not None
-        checkpoint = checkpoint.expanduser().resolve()
-        env.setdefault("CUDA_HOME", "/usr/local/cuda-13.2")
-        env["PATH"] = str(Path(env["CUDA_HOME"]) / "bin") + os.pathsep + env["PATH"]
-        command.extend([
-            "--checkpoint", str(checkpoint), "--forward-sizes", forward_sizes,
-            "--max-seq-len", "131072", "--max-step-tokens", str(max_step_tokens),
-            "--max-cells", str(max_cells), "--kv-layout", kv_layout, "--max-kv-seqs", str(max_kv_seqs),
-            # Both halves target Helion on the RTX 4090 only. Other exports ignore this policy.
-            "--8da4w-helion-capability", "8.9",
-        ])
-        if helion_attention:
-            command.append("--helion-attention")
-        if helion_q4_gemm:
-            command.append("--helion-q4-gemm")
-        if nvfp4_attn_act is not None:
-            command.extend(["--nvfp4-attn-act", nvfp4_attn_act])
-
-        # The pinned source validates the request before we build the SDK or create any output.
-        result = subprocess.run(
-            [*command, "--plan-only"], cwd=source, env=env, stdout=subprocess.PIPE, text=True, check=True,
-        )
-        try:
-            plan = json.loads(result.stdout.rstrip().splitlines()[-1])
-        except (IndexError, json.JSONDecodeError) as error:
-            raise RuntimeError("ExecuTorch did not return a CUDA export plan") from error
-        name = variant(plan, helion_attention)
-        if plan["scheme"] == "gguf":
-            with checkpoint.open("rb") as file:
-                if (
-                    checkpoint.stat().st_size != SOURCE_BYTES
-                    or hashlib.file_digest(file, "sha256").hexdigest() != SOURCE_SHA256
-                ):
-                    raise ValueError(f"Checkpoint does not match the pinned 17G GGUF: {checkpoint}")
-            release.update(source_repository=SOURCE_REPO, source_revision=SOURCE_REVISION)
-        check_export_environment(source)
-
-    output = (output_dir or ROOT / "dist/models" / name).expanduser().resolve()
-    command.extend(["--output-dir", str(output), "--output-name", f"{name}.pte", "--executorch-revision", pin["revision"]])
+    metadata = acquisition["source_metadata"]()
+    expected = runpy.run_path(str(source / "torch_pin.py"))["TORCH_VERSION"]
+    if torch.__version__.split("+")[0] != expected or torch.version.cuda != "13.2":
+        raise RuntimeError(f"Export requires torch {expected}+cu132; found {torch.__version__}")
+    checkpoint = checkpoint.expanduser().resolve()
+    if (
+        checkpoint.stat().st_size != SOURCE_BYTES
+        or file_info(checkpoint)["sha256"] != SOURCE_SHA256
+    ):
+        raise ValueError(f"Checkpoint does not match the pinned 17G GGUF: {checkpoint}")
+    output = output.expanduser().resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    if any(output.glob("*.pte")) or any(output.glob("*.ptd")):
+        raise ValueError(f"Export output already contains artifacts: {output}")
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(source / "src")
+    env["PYTHONUNBUFFERED"] = "1"
+    env["CUDA_HOME"] = os.environ.get("CUDA_HOME", "/usr/local/cuda-13.2")
+    env["PATH"] = str(Path(env["CUDA_HOME"]) / "bin") + os.pathsep + env["PATH"]
     prepare_sdk(source, env)
+    command = [
+        sys.executable,
+        "-u",
+        "-c",
+        "import logging, runpy, sys; "
+        "logging.basicConfig(level=logging.WARNING, format='%(asctime)s %(levelname)s %(message)s'); "
+        "logging.getLogger('executorch.backends.cuda.cuda_backend').setLevel(logging.INFO); "
+        "sys.argv = sys.argv[1:]; runpy.run_module(sys.argv[0], run_name='__main__', alter_sys=True)",
+        MODULE,
+        "--gguf",
+        str(checkpoint),
+        "--backend",
+        "cuda",
+        "--activation-dtype",
+        "bfloat16",
+        "--use-offgraph-kv-cache",
+        "--max-seq-len",
+        "131072",
+        "--max-step-tokens",
+        str(max_step_tokens),
+        "--max-cells",
+        str(max_cells),
+        "--kv-layout",
+        kv_layout,
+        "--max-kv-seqs",
+        str(max_kv_seqs),
+        "--forward-sizes",
+        forward_sizes,
+        "--output-dir",
+        str(output),
+    ]
+    started = time.monotonic()
     print("+ " + shlex.join(command), flush=True)
     subprocess.run(command, cwd=source, env=env, check=True)
-    metadata = json.loads((output / "export_metadata.json").read_text())
-    if merge is None:
-        release["cuda_toolkit"] = subprocess.check_output(
-            [str(Path(env["CUDA_HOME"]) / "bin/nvcc"), "--version"], text=True
-        ).strip()
-    provenance = {**metadata, **release}
-    provenance["merge_command" if merge is not None else "export_command"] = command[1:]
-    (output / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
-    print(f"{'Merged' if merge is not None else 'Exported'} {output}", flush=True)
-    return output
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    # Keep defaults in create_artifact so even an explicit default is rejected with --merge.
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
-        allow_abbrev=False, argument_default=argparse.SUPPRESS,
+    pte = output / "model.pte"
+    data = output / "aoti_cuda_blob.ptd"
+    if not pte.is_file() or not data.is_file():
+        raise RuntimeError("Export did not produce both model.pte and aoti_cuda_blob.ptd")
+    pte = pte.rename(output / f"{VARIANT}.pte")
+    toolkit = subprocess.check_output(
+        [str(Path(env["CUDA_HOME"]) / "bin/nvcc"), "--version"], text=True
     )
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--checkpoint", type=Path, help="Pinned 17G GGUF file or TorchAO 8da4w or NVFP4 directory")
-    mode.add_argument("--merge", type=Path, nargs=2, metavar="HALF",
-                      help="Merge the two 8da4w half directories. Only --output-dir can accompany --merge.")
-    parser.add_argument("--output-dir", type=Path, help="Default: dist/models/<variant>")
-    parser.add_argument("--forward-sizes", help="Static batch sizes (default: 1,4)")
-    parser.add_argument("--kv-layout", choices=("sequence", "cell"), help="KV layout (default: sequence)")
-    parser.add_argument("--max-kv-seqs", type=int, help="Sequence slots (default: 16)")
-    parser.add_argument("--max-cells", type=int, help="Total shared token cells with --kv-layout cell (default: 131072)")
-    parser.add_argument("--max-step-tokens", type=int,
-                        help=f"Exported step width (default: {MAX_STEP_TOKENS}); 512 restores the former width")
-    parser.add_argument("--nvfp4-attn-act", choices=("bf16", "mxfp8"),
-                        help="NVFP4 attention projection activations (default: mxfp8)")
-    parser.add_argument("--helion-attention", action="store_true", help="Export Helion prefill attention only")
-    parser.add_argument("--helion-q4-gemm", action="store_true",
-                        help="8da4w only: also export Helion int4 x int8 prefill GEMMs. Requires --helion-attention.")
-    options = vars(parser.parse_args(argv))
-    if "merge" in options:
-        extra = options.keys() - {"merge", "output_dir"}
-        if extra:
-            flags = ", ".join("--" + key.replace("_", "-") for key in sorted(extra))
-            parser.error(f"--merge cannot be used with export options: {flags}")
-    try:
-        create_artifact(**options)
-    except subprocess.CalledProcessError as error:
-        # ExecuTorch has already printed its diagnostic on stderr.
-        raise SystemExit(error.returncode) from None
-    except ValueError as error:
-        parser.error(str(error))
+    provenance = {
+        "source_repository": SOURCE_REPO,
+        "source_revision": SOURCE_REVISION,
+        "source_files": {SOURCE_FILE: {"bytes": SOURCE_BYTES, "sha256": SOURCE_SHA256}},
+        "executorch_repository": metadata["repository"],
+        "executorch_revision": metadata["revision"],
+        "export_module": MODULE,
+        "backend": "cuda",
+        "activation_dtype": "bfloat16",
+        "offgraph_kv_cache": True,
+        "batching": True,
+        "dflash": False,
+        "vision": False,
+        "max_context_len": 131072,
+        "max_step_tokens": max_step_tokens,
+        "kv_layout": kv_layout,
+        "max_cells": max_cells if kv_layout == "cell" else None,
+        "max_kv_seqs": max_kv_seqs if kv_layout == "sequence" else None,
+        "forward_sizes": sorted({int(n) for n in forward_sizes.split(",")}),
+        "python_version": platform.python_version(),
+        "torch_version": torch.__version__,
+        "cuda_version": torch.version.cuda,
+        "cuda_toolkit": toolkit.strip(),
+        "gpu": torch.cuda.get_device_name(),
+        "compute_capability": list(torch.cuda.get_device_capability()),
+        "export_seconds": time.monotonic() - started,
+        "artifacts": [file_info(pte), file_info(data)],
+        "export_command": command[1:],
+    }
+    (output / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+    print(f"Exported {output}", flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "dist/models" / VARIANT)
+    parser.add_argument("--forward-sizes", default="1,4", help="Static batch sizes; default matches CI's smaller configuration")
+    parser.add_argument("--kv-layout", choices=("sequence", "cell"), default="sequence",
+                        help="Sequence layout uses private histories and sliding-window ring buffers")
+    parser.add_argument("--max-kv-seqs", type=int, default=16,
+                        help="Sequence slots: default fits four sessions, eight prefixes and four captures")
+    parser.add_argument("--max-cells", type=int, default=131072,
+                        help="Total shared token cells when --kv-layout=cell")
+    parser.add_argument("--max-step-tokens", type=int, default=MAX_STEP_TOKENS,
+                        help="Exported step width in tokens; 512 restores the former width, letting concurrent sessions decode sooner")
+    args = parser.parse_args()
+    if args.max_kv_seqs < 1 or args.max_cells < 2:
+        parser.error("--max-kv-seqs must be positive and --max-cells must leave a padding cell")
+    export(args.checkpoint, args.output_dir, args.forward_sizes,
+           kv_layout=args.kv_layout, max_kv_seqs=args.max_kv_seqs, max_cells=args.max_cells,
+           max_step_tokens=args.max_step_tokens)

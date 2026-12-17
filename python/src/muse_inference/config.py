@@ -118,9 +118,4 @@ def load_settings(
     if config_path is not None:
         values.update(config_overrides(config_path))
     values.update({key: value for key, value in overrides.items() if value is not None})
-    if platform.system() == "Linux" and "helion_attention" in values:
-        raise ValueError(
-            "helion_attention is now Mac-only. On CUDA use [backends.cuda] helion_kernels "
-            "or serve --helion-kernels / --no-helion-kernels for all exported Helion kernels."
-        )
     return Settings.model_validate(values)

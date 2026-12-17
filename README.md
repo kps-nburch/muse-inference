@@ -67,6 +67,10 @@ Set `MODEL_PATH` to your local `.pte` or `.ptn` file and pass its matching token
 muse-inference serve --model "$MODEL_PATH" --tokenizer tokenizers/glimmer_1_5
 ```
 
+For CUDA, export directly with ExecuTorch and keep `aoti_cuda_blob.ptd` beside the `.pte`. The worker uses the model’s Helion prefill kernels (attention and any int4 × int8 GEMMs) by default on a matching GPU. Otherwise it uses the standard kernels. Serving does not require the Helion Python package.
+
+Set `helion_kernels = false` under `[backends.cuda]` or pass `serve --no-helion-kernels` to disable them. `--helion-kernels` overrides a disabled config. On Mac, `helion_attention` and `device_optimized_linears` remain independent.
+
 </details>
 
 <details>
@@ -87,24 +91,6 @@ git submodule sync -- third-party/executorch
 git submodule update --init -- third-party/executorch
 uv pip install -e .
 ```
-
-</details>
-
-<details>
-<summary>Export a CUDA model with Helion kernels (RTX 5090, RTX 4090)</summary>
-
-Helion is needed only to export. In a source checkout set up for CUDA exports, on an RTX 5090 or RTX 4090, run:
-
-```sh
-uv pip install 'helion[cute]==1.6.4'
-python packaging/export_cuda.py --checkpoint models/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf --helion-attention
-# Use -sm89 instead of -sm120 on an RTX 4090.
-muse-inference serve --model dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-sm120
-```
-
-`--helion-attention` exports attention only. For 8da4w, pass **both** `--helion-attention --helion-q4-gemm` to include int4 × int8 GEMMs. Run the same command on both GPUs and keep each half’s `export_metadata.json` beside its `.pte` and `.ptd`. `--merge` combines the two directories into one `.pte` with shared weights: it runs the Helion kernels on the RTX 4090 and the default kernels on the RTX 5090. NVFP4 is a separate RTX 5090 export; GGUF exports are per architecture. Neither supports the GEMM option.
-
-On CUDA, `serve --no-helion-kernels` disables all exported Helion kernels. They are on by default for matching GPUs. See [Helion kernels](.github/RELEASING.md#helion-kernels-rtx-5090-and-rtx-4090) for the commands and requirements.
 
 </details>
 

@@ -244,7 +244,6 @@ def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_pat
         (["--helion-attention"], None),
         (["--no-helion-kernels"], None),
         (["--helion-kernels"], None),
-        ([], "[backends.cuda]\nhelion_kernels = false\n"),
         (["--no-device-optimized-linears"], None),
         (["--native-device", "cpu"], None),
         (["--native-dflash-on-cpu"], None),

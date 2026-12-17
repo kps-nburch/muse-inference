@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import platform
 import sys
 from pathlib import Path
 
@@ -85,7 +86,7 @@ Run muse-inference pull --help or muse-inference serve --help for options.""",
     cpu_dflash = Settings.model_fields["native_dflash_on_cpu"].default
     cpu_dflash_mode = "on" if cpu_dflash is True else "off" if cpu_dflash is False else "unavailable"
     command = commands.add_parser(
-        "serve", help="Start the local server", allow_abbrev=False,
+        "serve", help="Start the local server",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Serve the selected model, or a local model supplied with --model.\n"
         "Scripts can reuse a running muse-inference server when neither the model nor the tokenizer is explicitly selected. A server started for a script\n"
@@ -298,6 +299,11 @@ def main(argv: list[str] | None = None) -> int:
 
             raise ValueError(missing_model_hint())
         model = resolve_model(model)
+        if model.suffix == ".pte" and platform.system() == "Linux" and "helion_attention" in values:
+            raise ValueError(
+                "helion_attention is Mac-only. On CUDA use [backends.cuda] helion_kernels "
+                "or serve --helion-kernels / --no-helion-kernels."
+            )
         if model.suffix == ".ptn":
             settings = settings.model_copy(update={"dflash": ptn_dflash(model, settings, values, args, pulled)})
         elif settings.dflash_draft and not args.dflash_draft:

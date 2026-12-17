@@ -47,7 +47,7 @@ def test_helion_attention_setting_sets_the_worker_environment(
     else:
         monkeypatch.setenv(glimmer.HELION_CACHE_KERNELS_ENV, inherited)
     env = glimmer.worker_environment(load_settings(overrides))
-    assert (None if env is None else env.get(glimmer.HELION_CACHE_KERNELS_ENV)) == expected
+    assert (env or {}).get(glimmer.HELION_CACHE_KERNELS_ENV) == expected
     # The server's own environment is left as it was.
     assert os.environ.get(glimmer.HELION_CACHE_KERNELS_ENV) == inherited
 
@@ -104,25 +104,6 @@ def test_helion_attention_is_a_metal_backend_setting(monkeypatch, system, expect
     assert load_settings({}).helion_attention is expected
 
 
-@pytest.mark.parametrize("attention", [True, False])
-def test_metal_controls_remain_independent_of_cuda(tmp_path, monkeypatch, attention):
-    from muse_inference import cli
-
-    monkeypatch.setattr(platform, "system", lambda: "Darwin")
-    path = tmp_path / "config.toml"
-    path.write_text("[backends.metal]\nhelion_attention = false\n[backends.cuda]\nhelion_kernels = false\n")
-    assert not load_settings({}, path).helion_attention
-    flags = ["--helion-attention", "--no-device-optimized-linears"] if attention else [
-        "--no-helion-attention", "--device-optimized-linears"
-    ]
-    args = cli.parser().parse_args(["serve", *flags])
-    settings = load_settings({"helion_attention": args.helion_attention,
-                              "device_optimized_linears": args.device_optimized_linears}, path)
-    env = glimmer.worker_environment(settings)
-    assert env[glimmer.HELION_CACHE_KERNELS_ENV] == ("1" if attention else "0")
-    assert env[glimmer.HELION_LINEAR_KERNELS_ENV] == ("0" if attention else "1")
-
-
 def test_helion_attention_is_a_serve_flag():
     from muse_inference import cli
 
@@ -148,7 +129,7 @@ def test_device_optimized_linears_setting_sets_the_worker_environment(
     else:
         monkeypatch.setenv(glimmer.HELION_LINEAR_KERNELS_ENV, inherited)
     env = glimmer.worker_environment(load_settings(overrides))
-    assert (None if env is None else env.get(glimmer.HELION_LINEAR_KERNELS_ENV)) == expected
+    assert (env or {}).get(glimmer.HELION_LINEAR_KERNELS_ENV) == expected
     assert os.environ.get(glimmer.HELION_LINEAR_KERNELS_ENV) == inherited
 
 
