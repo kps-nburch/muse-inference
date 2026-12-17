@@ -2080,7 +2080,8 @@
           "tag_pattern": "<atem:parameter\\b[^>]*?\\bname=\"(?P<key>[^\"]+)\"[^>]*?>(?P<value>.*?)</atem:parameter>",
           "value_parser": {
             "args": {
-              "allow_non_json": true
+              "allow_non_json": true,
+              "strip": false
             },
             "name": "json"
           }
