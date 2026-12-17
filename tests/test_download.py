@@ -28,6 +28,8 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(download, "default_model_file", lambda: state)
     snapshot = tmp_path / "cache" / "snapshots" / ("a" * 40)
     monkeypatch.setattr(download, "snapshot_download", Mock(side_effect=LocalEntryNotFoundError("not cached")))
+    # Nothing is cached file by file either, so no test reads the real Hub cache.
+    monkeypatch.setattr(download, "try_to_load_from_cache", lambda *args, **kwargs: None)
 
     payloads = {}
 
@@ -1832,3 +1834,74 @@ def test_removing_a_variant_keeps_files_other_downloads_and_the_selection_use(sh
         assert main(args) == 0, capsys.readouterr()
         assert shared_base.present() == left, (variant, capsys.readouterr().out)
         assert shared_base.state.exists() is selected, variant
+
+
+def test_a_partial_snapshot_of_the_listed_files_is_reused_without_the_hub(cached_export, monkeypatch):
+    from functools import partial
+
+    from huggingface_hub import try_to_load_from_cache
+
+    cache = cached_export
+    # The real per-file cache lookup, pointed at the temporary cache.
+    monkeypatch.setattr(download, "try_to_load_from_cache", partial(try_to_load_from_cache, cache_dir=cache.repo.parent))
+    # huggingface_hub 2.x refuses a whole-snapshot lookup when files the export does not list were never fetched.
+    monkeypatch.setattr(download, "snapshot_download", Mock(side_effect=LocalEntryNotFoundError("incomplete snapshot")))
+    model, _ = cache.add("pinned/pinned.ptn", "model")
+    draft, _ = cache.add("pinned/dflash.ptn", "draft")
+    source = download.ModelSource(repo_id="owner/repo", revision="a" * 40, directory="pinned", files=["pinned.ptn", "dflash.ptn"])
+    assert download._local_export(source) == (model, [model, draft])
+    # A file outside the export's list changes nothing.
+    cache.add("pinned/notes.txt", "notes")
+    assert download._local_export(source) == (model, [model, draft])
+    # A missing listed file is a cache miss, so pull goes to the Hub for it.
+    draft.unlink()
+    assert download._local_export(source) is None
+    # A catalog without a file list still needs the whole snapshot.
+    assert download._local_export(source.model_copy(update={"files": None})) is None
+
+
+def test_pull_names_the_missing_file_before_going_offline(cached_export, tmp_path, monkeypatch, capsys):
+    from functools import partial
+
+    from huggingface_hub import try_to_load_from_cache
+    from huggingface_hub.errors import OfflineModeIsEnabled
+
+    path = tmp_path / "pair.yaml"
+    path.write_text(f"""
+local:
+  backends:
+    native:
+      platform: linux-x86_64
+      default_variant: pinned
+      variants:
+        pinned: {{repo_id: owner/repo, revision: {"a" * 40}, directory: pinned, files: [pinned.ptn, dflash.ptn], dflash: true}}
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    monkeypatch.setattr(download, "try_to_load_from_cache", partial(try_to_load_from_cache, cache_dir=cached_export.repo.parent))
+    monkeypatch.setattr(download, "snapshot_download", Mock(side_effect=LocalEntryNotFoundError("incomplete snapshot")))
+    cached_export.add("pinned/pinned.ptn", "model")
+    api = Mock()
+    api.model_info.side_effect = OfflineModeIsEnabled("offline mode is enabled")
+    monkeypatch.setattr(download, "HfApi", lambda: api)
+    assert main(["pull", "local"]) == 1
+    err = capsys.readouterr().err
+    assert "The downloaded local export lacks dflash.ptn; fetching it from the Hub." in err
+    assert "offline mode is enabled" in err
+
+
+def test_a_missing_listed_file_goes_to_the_hub_and_says_so_offline(tmp_path, monkeypatch, capsys):
+    from huggingface_hub.errors import OfflineModeIsEnabled
+
+    pinned_catalog(tmp_path, monkeypatch, b"ptn", repo="owner/repo", backend="rocm")
+    monkeypatch.setattr(download, "default_model_file", lambda: tmp_path / "default-model")
+    monkeypatch.setattr(download, "snapshot_download", Mock(side_effect=LocalEntryNotFoundError("incomplete snapshot")))
+    monkeypatch.setattr(download, "try_to_load_from_cache", lambda *args, **kwargs: None)
+    api = Mock()
+    api.model_info.side_effect = OfflineModeIsEnabled("offline mode is enabled")
+    monkeypatch.setattr(download, "HfApi", lambda: api)
+    assert main(["pull", "local", "--variant", "pinned"]) == 1
+    api.model_info.assert_called_once()
+    assert "offline mode is enabled" in capsys.readouterr().err

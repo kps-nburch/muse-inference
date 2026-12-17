@@ -9,7 +9,14 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 import httpx
-from huggingface_hub import CacheNotFound, HfApi, hf_hub_download, scan_cache_dir, snapshot_download
+from huggingface_hub import (
+    CacheNotFound,
+    HfApi,
+    hf_hub_download,
+    scan_cache_dir,
+    snapshot_download,
+    try_to_load_from_cache,
+)
 from huggingface_hub.errors import (
     GatedRepoError,
     LocalEntryNotFoundError,
@@ -166,6 +173,36 @@ def default_model() -> PulledModel | None:
     return PulledModel(path=Path(value))
 
 
+def _cached_snapshot(source: ModelSource) -> Path | None:
+    """The cached snapshot folder that holds every file the export lists, found without contacting the Hub."""
+    snapshot = None
+    for name in source.files:
+        relative = PurePosixPath(source.directory) / name
+        cached = try_to_load_from_cache(source.repo_id, str(relative), revision=source.revision)
+        if not isinstance(cached, str):
+            # Not cached, or cached as missing on the Hub.
+            return None
+        root = Path(cached)
+        for _ in relative.parts:
+            root = root.parent
+        if snapshot not in (None, root):
+            return None
+        snapshot = root
+    return snapshot
+
+
+def _missing_cached_files(source: ModelSource) -> list[str]:
+    """The files an export lists that its cached snapshot lacks, when it holds some of them."""
+    missing = [
+        name for name in source.files or ()
+        if not isinstance(
+            try_to_load_from_cache(source.repo_id, str(PurePosixPath(source.directory) / name), revision=source.revision),
+            str,
+        )
+    ]
+    return missing if len(missing) < len(source.files or ()) else []
+
+
 def _local_export(source: ModelSource) -> tuple[Path, list[Path]] | None:
     """Inspect an existing snapshot without contacting the Hub or downloading files."""
     try:
@@ -173,7 +210,11 @@ def _local_export(source: ModelSource) -> tuple[Path, list[Path]] | None:
             source.repo_id, revision=source.revision, local_files_only=True,
         ))
     except LocalEntryNotFoundError:
-        return None
+        # A pull fetches only the files an export lists, and huggingface_hub 2.x calls such a snapshot
+        # incomplete. Then look the listed files up one by one; nothing else in the repository matters.
+        snapshot = _cached_snapshot(source) if source.files is not None else None
+        if snapshot is None:
+            return None
     directory = snapshot / source.directory
     if source.files is None:
         # Older/custom catalogs discover filenames online. Still expose their cached files.
@@ -460,6 +501,10 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
             _save_default(model, source)
             print(f"Using downloaded model: {model.name}", flush=True)
             return model
+        if local is None and (missing := _missing_cached_files(source)):
+            # Say which file sends pull to the Hub, so an offline failure names it.
+            print(f"The downloaded {version} export lacks {', '.join(missing)}; fetching it from the Hub.",
+                  file=sys.stderr, flush=True)
     repo_id = source.repo_id
     try:
         info = HfApi().model_info(repo_id, revision=source.revision, files_metadata=True)
