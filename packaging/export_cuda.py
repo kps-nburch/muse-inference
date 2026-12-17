@@ -1,4 +1,9 @@
-"""Export the 17G text-only solo model with the package's ExecuTorch revision."""
+"""Export the 128K text-only solo model with the package's ExecuTorch revision.
+
+The checkpoint is the pinned 17G GGUF, or a TorchAO 8da4w checkpoint directory.
+On an SM120 or SM89 GPU the export can carry Helion kernels (--helion and the
+--helion-* options), as its own variant per GPU architecture.
+"""
 
 from __future__ import annotations
 
@@ -9,12 +14,14 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import runpy
 import shlex
 import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,66 +31,172 @@ SOURCE_FILE = "Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf"
 SOURCE_BYTES = 16756683904
 SOURCE_SHA256 = "4cc57c0f51040a226e5a72cc47b7613f7772950e460a665f7083de89f183f60e"
 VARIANT = "muse-glimmer-k-quant-17G-128K-text-solo-cuda"
+# A TorchAO 8da4w checkpoint (INT4 weights in groups of 256, INT8 per-token
+# activations), as ExecuTorch's _quantize_ptq.py writes it.
+TORCHAO_VARIANT = "muse-glimmer-8da4w-128K-text-solo-cuda"
+TORCHAO_FILES = ("model.pt", "params.json")
 MODULE = "executorch.examples.models.muse_glimmer.export.export_solo"
 
-# --helion-attention also exports forward_others_helion: the prefill method with
-# every attention call on Helion's SM120 BF16-KV attention plan (ExecuTorch's
-# backends/cuda/helion/helion_attention_swap.py), each behind a torch.cond on the
-# step length that keeps sdpa_varlen below the layer kind's first row (ROUTES there:
-# 192 rows on sliding layers, 256 on global ones, 512 over q4 global KV). On an
-# SM120 GPU the worker runs it in place of forward_others unless the server's
-# helion_attention setting is off
-# (ET_CUDA_ENABLE_HELION_ATTENTION=0); the two methods share the weights. Strict:
-# an export that cannot swap every call it should (another GPU than an SM120
-# part, a Helion without the plan) fails instead of falling back.
-HELION_ATTENTION_VARIANT = f"{VARIANT}-helion-attention"
-HELION_ATTENTION_MODE_ENV = "EXECUTORCH_CUDA_HELION_ATTENTION_MODE"
-HELION_ATTENTION_STRICT_ENV = "EXECUTORCH_CUDA_HELION_ATTENTION_STRICT"
-HELION_ATTENTION_CAPABILITY = (12, 0)
+# Helion is needed at export only: its ahead-of-time C export compiles the
+# kernels into the program's AOTInductor library, so serving needs no Helion.
+# They are compiled for the export GPU's compute capability: each architecture
+# is its own variant, and the worker runs forward_others_helion only on a GPU of
+# the capability the program records (get_helion_attention_capability),
+# forward_others elsewhere.
+HELION_REQUIREMENT = "helion[cute]==1.6.4"
+# ExecuTorch's lowering refuses an older Helion, and 1.6.4 development builds.
+HELION_MIN_VERSION = (1, 6, 4)
+HELION_ARCHITECTURES = {(12, 0): "sm120", (8, 9): "sm89"}
+HELION_GPUS = {(12, 0): "RTX 5090 / 5080", (8, 9): "RTX 4090"}
+# Each swap, by the logger whose line "<logger>: <kind>=<n>, ..." counts the
+# calls it swapped in a method:
+# - attention: export_solo --helion-attention also exports forward_others_helion,
+#   forward_others with its prefill attention on Helion's kernels (the CUDA
+#   backend's helion/helion_attention_swap.py, strict). The server's
+#   helion_attention setting picks one of the two at run time.
+# - q4_gemm: an 8da4w checkpoint's int4 x int8 (q4_zpf16_a8) prefill GEMMs on
+#   Helion's kernels in every method (helion/q4_zpf16_a8_swap.py), selected for
+#   the export by HELION_Q4_GEMM_ENV; it has no serve-time switch.
+HELION_SWAPS = {"attention": "helion_attention_swap", "q4_gemm": "helion_q4_zpf16_a8_swap"}
+HELION_Q4_GEMM_ENV = "EXECUTORCH_CUDA_HELION_Q4_ZPF16_A8_KERNEL_MODE"
+SWAP_COUNTS = re.compile(rf"\b({'|'.join(HELION_SWAPS.values())}): (\w+=\d+(?:, \w+=\d+)*)\s*$")
 
 
-def variant(helion_attention: bool) -> str:
-    return HELION_ATTENTION_VARIANT if helion_attention else VARIANT
-
-
-def check_helion_attention(capability: tuple[int, int], helion_found: bool) -> None:
-    """Refuse a Helion-attention export the plan cannot serve."""
-    if tuple(capability) != HELION_ATTENTION_CAPABILITY:
-        raise RuntimeError(
-            "--helion-attention needs an SM120 GPU (compute capability 12.0, such as an "
-            f"RTX 5090); found {capability[0]}.{capability[1]}"
+def requested_swaps(
+    torchao: bool, *, helion: bool = False, attention: bool = False, q4_gemm: bool = False
+) -> tuple[str, ...]:
+    """The Helion swaps of an export; --helion is every swap the checkpoint has."""
+    if q4_gemm and not torchao:
+        raise ValueError(
+            "--helion-q4-gemm swaps the int4 x int8 linears of a TorchAO 8da4w checkpoint; "
+            "the GGUF checkpoint has none"
         )
-    if not helion_found:
-        raise RuntimeError(
-            "--helion-attention needs Helion with the SM120 BF16-KV attention plan in "
-            "the export's Python environment (pip install helion)"
+    wanted = {"attention": helion or attention, "q4_gemm": q4_gemm or (helion and torchao)}
+    return tuple(swap for swap in HELION_SWAPS if wanted[swap])
+
+
+def helion_architecture(capability: Sequence[int]) -> str:
+    """The architecture an export's Helion kernels are compiled for: the export GPU's."""
+    architecture = HELION_ARCHITECTURES.get(tuple(capability))
+    if architecture is None:
+        supported = ", ".join(
+            f"{major}.{minor} ({HELION_GPUS[major, minor]})" for major, minor in HELION_ARCHITECTURES
         )
+        raise RuntimeError(
+            "Helion kernels are compiled for the export GPU, which must have compute capability "
+            f"{supported}; found {capability[0]}.{capability[1]}"
+        )
+    return architecture
 
 
-def helion_attention_environment(env: dict[str, str]) -> None:
-    """Keep the CUDA backend's attention swap off for every method the exporter
-    does not turn it on for (whatever the caller's environment says): the
-    exporter's --helion-attention sets it per method."""
-    env[HELION_ATTENTION_MODE_ENV] = "OFF"
-    env[HELION_ATTENTION_STRICT_ENV] = "OFF"
+def variant(torchao: bool = False, swaps: Sequence[str] = (), architecture: str | None = None) -> str:
+    """The export's name: its checkpoint, and with Helion kernels their GPU architecture and, when
+    the export has some of the checkpoint's swaps only, which."""
+    name = TORCHAO_VARIANT if torchao else VARIANT
+    if not swaps:
+        return name
+    if tuple(swaps) == requested_swaps(torchao, helion=True):
+        return f"{name}-helion-{architecture}"
+    return f"{name}-helion-{'-'.join(swap.replace('_', '-') for swap in swaps)}-{architecture}"
 
 
-def helion_attention_arguments(helion_attention: bool) -> list[str]:
-    return ["--helion-attention"] if helion_attention else []
+def helion_version_supported(version: str) -> bool:
+    """Whether ExecuTorch's lowering takes this Helion: 1.6.4 or newer, not a 1.6.4 pre-release."""
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)(.*)", version)
+    if match is None:
+        return False
+    release = tuple(int(part) for part in match.groups()[:3])
+    prerelease = re.match(r"[.-]?(dev|a|b|c|rc|alpha|beta|pre)", match.group(4), re.IGNORECASE)
+    return release > HELION_MIN_VERSION or (release == HELION_MIN_VERSION and prerelease is None)
 
 
 def helion_provenance() -> dict:
-    """The Helion package an export compiled its kernels with."""
-    distribution = importlib.metadata.distribution("helion")
-    record = {"helion_version": distribution.version}
+    """The export environment's Helion, refused unless the lowering takes it."""
+    try:
+        distribution = importlib.metadata.distribution("helion")
+    except importlib.metadata.PackageNotFoundError:
+        raise RuntimeError(
+            f"Helion kernels need {HELION_REQUIREMENT} in the export's Python environment"
+        ) from None
+    if not helion_version_supported(distribution.version):
+        raise RuntimeError(
+            f"Helion kernels need {HELION_REQUIREMENT} (1.6.4 or newer, not a development build of "
+            f"1.6.4); found Helion {distribution.version}"
+        )
+    if importlib.util.find_spec("cutlass") is None:
+        raise RuntimeError(f"Helion's CuTe kernels need the CuTe DSL: pip install '{HELION_REQUIREMENT}'")
+    record = {"version": distribution.version}
     direct_url = distribution.read_text("direct_url.json")
     if direct_url:
         source = json.loads(direct_url)
-        record["helion_source"] = {
+        record["source"] = {
             "url": source.get("url"),
             "commit": source.get("vcs_info", {}).get("commit_id"),
         }
     return record
+
+
+def swap_counts(lines: Iterable[str]) -> dict[str, dict[str, int]]:
+    """The calls each Helion swap reports it swapped, by kind, over every method."""
+    swaps = {logger: swap for swap, logger in HELION_SWAPS.items()}
+    counts: dict[str, dict[str, int]] = {swap: {} for swap in HELION_SWAPS}
+    for line in lines:
+        if match := SWAP_COUNTS.search(line):
+            swap = counts[swaps[match.group(1)]]
+            for item in match.group(2).split(", "):
+                kind, count = item.split("=")
+                swap[kind] = swap.get(kind, 0) + int(count)
+    return counts
+
+
+def check_swaps(swaps: Sequence[str], counts: dict[str, dict[str, int]]) -> None:
+    """Fail an export in which a requested swap swapped no call."""
+    empty = [swap for swap in swaps if not sum(counts[swap].values())]
+    if empty:
+        raise RuntimeError(
+            "The export swapped no call for "
+            + " or ".join(f"--helion-{swap.replace('_', '-')}" for swap in empty)
+            + ": its log has no "
+            + " or ".join(f"'{HELION_SWAPS[swap]}: <kind>=<n>' line" for swap in empty)
+        )
+
+
+def run_export(command: Sequence[str], *, cwd: Path, env: dict[str, str]) -> list[str]:
+    """Run the export, passing its log (stderr) through; returns the log's swap count lines."""
+    counts = []
+    with subprocess.Popen(command, cwd=cwd, env=env, stderr=subprocess.PIPE, text=True, errors="replace") as process:
+        for line in process.stderr:
+            sys.stderr.write(line)
+            if SWAP_COUNTS.search(line):
+                counts.append(line)
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
+    return counts
+
+
+def checkpoint_source(checkpoint: Path) -> tuple[list[str], dict]:
+    """export_solo's checkpoint arguments, and the checkpoint's provenance: the pinned GGUF,
+    verified, or a TorchAO 8da4w checkpoint directory."""
+    if checkpoint.is_dir():
+        missing = [name for name in TORCHAO_FILES if not (checkpoint / name).is_file()]
+        if missing:
+            raise ValueError(
+                f"A TorchAO 8da4w checkpoint directory holds {' and '.join(TORCHAO_FILES)}; "
+                f"{checkpoint} lacks {', '.join(missing)}"
+            )
+        files = {}
+        for name in TORCHAO_FILES:
+            info = file_info(checkpoint / name)
+            files[name] = {"bytes": info["bytes"], "sha256": info["sha256"]}
+        return ["--torchao", str(checkpoint)], {"source_format": "torchao-8da4w", "source_files": files}
+    if checkpoint.stat().st_size != SOURCE_BYTES or file_info(checkpoint)["sha256"] != SOURCE_SHA256:
+        raise ValueError(f"Checkpoint does not match the pinned 17G GGUF: {checkpoint}")
+    return ["--gguf", str(checkpoint)], {
+        "source_format": "gguf",
+        "source_repository": SOURCE_REPO,
+        "source_revision": SOURCE_REVISION,
+        "source_files": {SOURCE_FILE: {"bytes": SOURCE_BYTES, "sha256": SOURCE_SHA256}},
+    }
 
 
 def file_info(path: Path) -> dict:
@@ -127,35 +240,38 @@ def prepare_sdk(source: Path, env: dict[str, str]) -> None:
 
 def export(
     checkpoint: Path,
-    output: Path,
+    output: Path | None = None,
     forward_sizes: str = "1,4",
     *,
     kv_layout: str = "sequence",
     max_kv_seqs: int = 16,
     max_cells: int = 131072,
-    helion_attention: bool = False,
-) -> None:
+    swaps: Sequence[str] = (),
+) -> Path:
+    """Export to output (default: dist/models/<variant>); returns the output directory."""
     import torch
 
     if platform.system() != "Linux" or not torch.cuda.is_available():
         raise RuntimeError("Export requires Linux with a CUDA GPU.")
-    if helion_attention:
-        check_helion_attention(
-            torch.cuda.get_device_capability(), importlib.util.find_spec("helion") is not None
-        )
+    checkpoint = checkpoint.expanduser().resolve()
+    torchao = checkpoint.is_dir()
+    swaps = requested_swaps(torchao, attention="attention" in swaps, q4_gemm="q4_gemm" in swaps)
+    capability = tuple(torch.cuda.get_device_capability())
+    architecture = helion = None
+    if swaps:
+        if "attention" in swaps and kv_layout != "sequence":
+            raise ValueError("--helion-attention needs --kv-layout sequence")
+        architecture = helion_architecture(capability)
+        helion = helion_provenance()
     acquisition = runpy.run_path(str(ROOT / "packaging/source.py"))
     source = acquisition["source_checkout"]()
     metadata = acquisition["source_metadata"]()
     expected = runpy.run_path(str(source / "torch_pin.py"))["TORCH_VERSION"]
     if torch.__version__.split("+")[0] != expected or torch.version.cuda != "13.2":
         raise RuntimeError(f"Export requires torch {expected}+cu132; found {torch.__version__}")
-    checkpoint = checkpoint.expanduser().resolve()
-    if (
-        checkpoint.stat().st_size != SOURCE_BYTES
-        or file_info(checkpoint)["sha256"] != SOURCE_SHA256
-    ):
-        raise ValueError(f"Checkpoint does not match the pinned 17G GGUF: {checkpoint}")
-    output = output.expanduser().resolve()
+    checkpoint_arguments, source_provenance = checkpoint_source(checkpoint)
+    name = variant(torchao, swaps, architecture)
+    output = (output or ROOT / "dist/models" / name).expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
     if any(output.glob("*.pte")) or any(output.glob("*.ptd")):
         raise ValueError(f"Export output already contains artifacts: {output}")
@@ -164,7 +280,8 @@ def export(
     env["PYTHONUNBUFFERED"] = "1"
     env["CUDA_HOME"] = os.environ.get("CUDA_HOME", "/usr/local/cuda-13.2")
     env["PATH"] = str(Path(env["CUDA_HOME"]) / "bin") + os.pathsep + env["PATH"]
-    helion_attention_environment(env)
+    # Set either way, so the caller's environment cannot turn the swap on unrecorded.
+    env[HELION_Q4_GEMM_ENV] = "ON" if "q4_gemm" in swaps else "OFF"
     prepare_sdk(source, env)
     command = [
         sys.executable,
@@ -176,8 +293,7 @@ def export(
         "logging.getLogger('executorch.backends.cuda.helion.helion_attention_swap').setLevel(logging.INFO); "
         "sys.argv = sys.argv[1:]; runpy.run_module(sys.argv[0], run_name='__main__', alter_sys=True)",
         MODULE,
-        "--gguf",
-        str(checkpoint),
+        *checkpoint_arguments,
         "--backend",
         "cuda",
         "--activation-dtype",
@@ -195,25 +311,24 @@ def export(
         str(max_kv_seqs),
         "--forward-sizes",
         forward_sizes,
-        *helion_attention_arguments(helion_attention),
+        *(["--helion-attention"] if "attention" in swaps else []),
         "--output-dir",
         str(output),
     ]
     started = time.monotonic()
     print("+ " + shlex.join(command), flush=True)
-    subprocess.run(command, cwd=source, env=env, check=True)
+    counts = swap_counts(run_export(command, cwd=source, env=env))
+    check_swaps(swaps, counts)
     pte = output / "model.pte"
     data = output / "aoti_cuda_blob.ptd"
     if not pte.is_file() or not data.is_file():
         raise RuntimeError("Export did not produce both model.pte and aoti_cuda_blob.ptd")
-    pte = pte.rename(output / f"{variant(helion_attention)}.pte")
+    pte = pte.rename(output / f"{name}.pte")
     toolkit = subprocess.check_output(
         [str(Path(env["CUDA_HOME"]) / "bin/nvcc"), "--version"], text=True
     )
     provenance = {
-        "source_repository": SOURCE_REPO,
-        "source_revision": SOURCE_REVISION,
-        "source_files": {SOURCE_FILE: {"bytes": SOURCE_BYTES, "sha256": SOURCE_SHA256}},
+        **source_provenance,
         "executorch_repository": metadata["repository"],
         "executorch_revision": metadata["revision"],
         "export_module": MODULE,
@@ -229,27 +344,34 @@ def export(
         "max_cells": max_cells if kv_layout == "cell" else None,
         "max_kv_seqs": max_kv_seqs if kv_layout == "sequence" else None,
         "forward_sizes": sorted({int(n) for n in forward_sizes.split(",")}),
-        "helion_attention": helion_attention,
-        **(helion_provenance() if helion_attention else {}),
+        # The architecture its kernels run on, and the calls each swap took.
+        "helion": None if helion is None else {
+            **helion,
+            "architecture": architecture,
+            "compute_capability": list(capability),
+            "swaps": {swap: counts[swap] for swap in swaps},
+        },
         "python_version": platform.python_version(),
         "torch_version": torch.__version__,
         "cuda_version": torch.version.cuda,
         "cuda_toolkit": toolkit.strip(),
         "gpu": torch.cuda.get_device_name(),
-        "compute_capability": list(torch.cuda.get_device_capability()),
+        "compute_capability": list(capability),
         "export_seconds": time.monotonic() - started,
         "artifacts": [file_info(pte), file_info(data)],
         "export_command": command[1:],
     }
     (output / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     print(f"Exported {output}", flush=True)
+    return output
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path,
-                        help="Default: dist/models/<variant>, the variant naming the Helion attention export apart")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--checkpoint", type=Path, required=True,
+                        help="The pinned 17G GGUF file, or a TorchAO 8da4w checkpoint directory "
+                             "(model.pt and params.json)")
+    parser.add_argument("--output-dir", type=Path, help="Default: dist/models/<variant>")
     parser.add_argument("--forward-sizes", default="1,4", help="Static batch sizes; default matches CI's smaller configuration")
     parser.add_argument("--kv-layout", choices=("sequence", "cell"), default="sequence",
                         help="Sequence layout uses private histories and sliding-window ring buffers")
@@ -257,14 +379,31 @@ if __name__ == "__main__":
                         help="Sequence slots: default fits four sessions, eight prefixes and four captures")
     parser.add_argument("--max-cells", type=int, default=131072,
                         help="Total shared token cells when --kv-layout=cell")
-    parser.add_argument("--helion-attention", action="store_true",
-                        help="Also export the prefill method on Helion's SM120 BF16-KV attention kernels, "
-                             "which the server runs unless helion_attention is off "
-                             "(an SM120 GPU such as the RTX 5090, and Helion, at export)")
+    kernels = parser.add_argument_group(
+        "Helion kernels",
+        f"Export only, with {HELION_REQUIREMENT}, on an SM120 (RTX 5090 / 5080) or SM89 (RTX 4090) "
+        "GPU: the kernels run on GPUs of the export GPU's architecture, which the variant names "
+        "(for example ...-cuda-helion-sm120).",
+    )
+    kernels.add_argument("--helion", action="store_true",
+                         help="Every Helion swap the checkpoint has: --helion-attention, and for an 8da4w "
+                              "checkpoint --helion-q4-gemm")
+    kernels.add_argument("--helion-attention", action="store_true",
+                         help="Also export forward_others_helion, the prefill method with its attention on "
+                              "Helion's kernels, which the server runs unless helion_attention is off")
+    kernels.add_argument("--helion-q4-gemm", action="store_true",
+                         help="Run an 8da4w checkpoint's int4 x int8 prefill GEMMs on Helion's kernels, in "
+                              "every method (no serve-time switch)")
     args = parser.parse_args()
     if args.max_kv_seqs < 1 or args.max_cells < 2:
         parser.error("--max-kv-seqs must be positive and --max-cells must leave a padding cell")
-    output_dir = args.output_dir or ROOT / "dist/models" / variant(args.helion_attention)
-    export(args.checkpoint, output_dir, args.forward_sizes,
+    try:
+        swaps = requested_swaps(args.checkpoint.expanduser().is_dir(), helion=args.helion,
+                                attention=args.helion_attention, q4_gemm=args.helion_q4_gemm)
+    except ValueError as error:
+        parser.error(str(error))
+    if "attention" in swaps and args.kv_layout != "sequence":
+        parser.error("--helion-attention needs --kv-layout sequence")
+    export(args.checkpoint, args.output_dir, args.forward_sizes,
            kv_layout=args.kv_layout, max_kv_seqs=args.max_kv_seqs, max_cells=args.max_cells,
-           helion_attention=args.helion_attention)
+           swaps=swaps)
