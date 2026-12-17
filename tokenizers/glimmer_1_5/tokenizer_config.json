@@ -2052,7 +2052,7 @@
     "<|reserved_special_token_2046|>",
     "<|reserved_special_token_2047|>"
   ],
-  "model_max_length": 131072,
+  "model_max_length": 1048576,
   "pad_token": "<|finetune_right_pad|>",
   "processor_class": "MuseGlimmerProcessor",
   "response_template": {
