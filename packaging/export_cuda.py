@@ -23,6 +23,9 @@ SOURCE_BYTES = 16756683904
 SOURCE_SHA256 = "4cc57c0f51040a226e5a72cc47b7613f7772950e460a665f7083de89f183f60e"
 VARIANT = "muse-glimmer-k-quant-17G-128K-text-solo-cuda"
 MODULE = "executorch.examples.models.muse_glimmer.export.export_solo"
+# Exported step width (export_solo --max-step-tokens). The worker prefills prompts in chunks of this
+# width minus its decode reservation, so long prompts take few, wide steps.
+MAX_STEP_TOKENS = 4096
 
 
 def file_info(path: Path) -> dict:
@@ -72,6 +75,7 @@ def export(
     kv_layout: str = "sequence",
     max_kv_seqs: int = 16,
     max_cells: int = 131072,
+    max_step_tokens: int = MAX_STEP_TOKENS,
 ) -> None:
     import torch
 
@@ -118,7 +122,7 @@ def export(
         "--max-seq-len",
         "131072",
         "--max-step-tokens",
-        "512",
+        str(max_step_tokens),
         "--max-cells",
         str(max_cells),
         "--kv-layout",
@@ -155,7 +159,7 @@ def export(
         "dflash": False,
         "vision": False,
         "max_context_len": 131072,
-        "max_step_tokens": 512,
+        "max_step_tokens": max_step_tokens,
         "kv_layout": kv_layout,
         "max_cells": max_cells if kv_layout == "cell" else None,
         "max_kv_seqs": max_kv_seqs if kv_layout == "sequence" else None,
@@ -185,8 +189,11 @@ if __name__ == "__main__":
                         help="Sequence slots: default fits four sessions, eight prefixes and four captures")
     parser.add_argument("--max-cells", type=int, default=131072,
                         help="Total shared token cells when --kv-layout=cell")
+    parser.add_argument("--max-step-tokens", type=int, default=MAX_STEP_TOKENS,
+                        help="Exported step width in tokens; 512 restores the former width, letting concurrent sessions decode sooner")
     args = parser.parse_args()
     if args.max_kv_seqs < 1 or args.max_cells < 2:
         parser.error("--max-kv-seqs must be positive and --max-cells must leave a padding cell")
     export(args.checkpoint, args.output_dir, args.forward_sizes,
-           kv_layout=args.kv_layout, max_kv_seqs=args.max_kv_seqs, max_cells=args.max_cells)
+           kv_layout=args.kv_layout, max_kv_seqs=args.max_kv_seqs, max_cells=args.max_cells,
+           max_step_tokens=args.max_step_tokens)

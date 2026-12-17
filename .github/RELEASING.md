@@ -246,7 +246,11 @@ ET_CUDA_TARGET_SMEM_BYTES=101376 ATEN_CPU_CAPABILITY=avx2 TORCHINDUCTOR_CPP_MARC
 ```
 
 The exporter verifies the source checksum and writes the PTE, its companion
-PTD, and `provenance.json`. For the cell-layout export with 131072 shared KV
+PTD, and `provenance.json`. The exported step width is 4096 tokens, the
+ExecuTorch exporter's own default, so the worker prefills prompts in chunks of
+up to 4095 tokens (one row stays reserved for decode). `--max-step-tokens 512`
+exports the former width: prompts prefill in 511-token chunks, and concurrent
+sessions wait less for a decode step while another session prefills. For the cell-layout export with 131072 shared KV
 cells, four live sessions, eight cached prefixes, and four capture slots leave
 8191 tokens per slot after reserving one padding cell.
 
