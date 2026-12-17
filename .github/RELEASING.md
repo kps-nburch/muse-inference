@@ -32,11 +32,6 @@ builder are in **Linux CUDA** below. All three of `darwin-arm64`,
 `linux-x86_64-cuda-13_2` and `linux-x86_64-rocm-10_0` are required. There is no
 automatic fallback to a partial platform set.
 
-For 0.1.0rc3 the `linux-x86_64-cuda-13_2` row is removed: RC3 publishes the
-Mac and ROCm wheels only, because CUDA PTEs exported before ExecuTorch #25621
-don't load on its runtime. CUDA users stay on 0.1.0rc2 until the catalog CUDA
-PTEs are re-exported and the row is restored.
-
 Platform workflows are reusable `workflow_call` workflows, called from the
 same commit as the coordinator. They do not publish independently.
 
@@ -251,7 +246,11 @@ ET_CUDA_TARGET_SMEM_BYTES=101376 ATEN_CPU_CAPABILITY=avx2 TORCHINDUCTOR_CPP_MARC
 ```
 
 The exporter verifies the source checksum and writes the PTE, its companion
-PTD, and `provenance.json`. For the cell-layout export with 131072 shared KV
+PTD, and `provenance.json`. The exported step width is 4096 tokens, the
+ExecuTorch exporter's own default, so the worker prefills prompts in chunks of
+up to 4095 tokens (one row stays reserved for decode). `--max-step-tokens 512`
+exports the former width: prompts prefill in 511-token chunks, and concurrent
+sessions wait less for a decode step while another session prefills. For the cell-layout export with 131072 shared KV
 cells, four live sessions, eight cached prefixes, and four capture slots leave
 8191 tokens per slot after reserving one padding cell.
 

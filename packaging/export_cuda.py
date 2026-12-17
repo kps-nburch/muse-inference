@@ -54,6 +54,9 @@ NVFP4_KV_CACHE_DTYPE = "nvfp4"
 NVFP4_ATTN_ACTS = ("bf16", "mxfp8")
 NVFP4_ATTN_ACT = "mxfp8"
 MODULE = "executorch.examples.models.muse_glimmer.export.export_solo"
+# Exported step width (export_solo --max-step-tokens). The worker prefills prompts in chunks of this
+# width minus its decode reservation, so long prompts take few, wide steps.
+MAX_STEP_TOKENS = 4096
 
 # Helion is needed at export only: its ahead-of-time C export compiles the
 # kernels into the program's AOTInductor library, so serving needs no Helion.
@@ -330,6 +333,7 @@ def export(
     kv_layout: str = "sequence",
     max_kv_seqs: int = 16,
     max_cells: int = 131072,
+    max_step_tokens: int = MAX_STEP_TOKENS,
     helion_attention: bool = False,
     helion_q4_gemm: bool = False,
     nvfp4_attn_act: str | None = None,
@@ -400,7 +404,7 @@ def export(
         "--max-seq-len",
         "131072",
         "--max-step-tokens",
-        "512",
+        str(max_step_tokens),
         "--max-cells",
         str(max_cells),
         "--kv-layout",
@@ -440,7 +444,7 @@ def export(
         "dflash": False,
         "vision": False,
         "max_context_len": 131072,
-        "max_step_tokens": 512,
+        "max_step_tokens": max_step_tokens,
         "kv_layout": kv_layout,
         "max_cells": max_cells if kv_layout == "cell" else None,
         "max_kv_seqs": max_kv_seqs if kv_layout == "sequence" else None,
@@ -560,6 +564,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--max-kv-seqs", type=int,
                         help="Sequence slots (default: 16, for four sessions, eight prefixes and four captures)")
     parser.add_argument("--max-cells", type=int, help="Total shared token cells with --kv-layout cell (default: 131072)")
+    parser.add_argument("--max-step-tokens", type=int,
+                        help="Exported step width in tokens (default: 4096); 512 restores the former width")
     parser.add_argument("--nvfp4-attn-act", choices=NVFP4_ATTN_ACTS,
                         help="NVFP4 checkpoint: activation dtype of its attention projections "
                              f"(default: {NVFP4_ATTN_ACT})")
