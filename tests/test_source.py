@@ -385,3 +385,26 @@ def test_the_build_environment_alone_decides_the_rocm_local_version(acquisition,
             linux_setup(project, environment, "egg_info", "--egg-base", str(base))
             info = Parser().parsestr(next(base.glob("*.egg-info/PKG-INFO")).read_text())
             assert info["Version"] == version + suffix
+
+
+PATCHED = "ExecuTorch with patches, based on https://github.com/pytorch/executorch"
+
+
+@pytest.mark.parametrize(("url", "published"), [
+    ("org-1234@github.com:someorg/executorch_fork.git", PATCHED),
+    ("git@github.com:someorg/executorch.git", PATCHED),
+    ("ssh://git@github.com/someorg/executorch.git", PATCHED),
+    ("https://github.com/pytorch/executorch.git", "https://github.com/pytorch/executorch.git"),
+    ("/local/checkout/executorch", "/local/checkout/executorch"),
+])
+def test_released_metadata_names_a_public_repository(acquisition, url, published):
+    module, _, _ = acquisition
+    assert module.published_repository(url) == published
+    # The fork's address never reaches released metadata.
+    assert "someorg" not in module.published_repository(url)
+
+
+def test_an_ssh_submodule_url_is_recorded_as_the_public_project(acquisition):
+    module, _, pin = acquisition
+    git(module.ROOT, "config", "--file", ".gitmodules", f"submodule.{module.SUBMODULE}.url", "org-1234@github.com:someorg/executorch_fork.git")
+    assert module.source_metadata() == {"repository": PATCHED, "revision": pin}

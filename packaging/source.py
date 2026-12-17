@@ -31,6 +31,17 @@ MLX_SUBMODULES = [
 CUDA_SUBMODULES = [path for path in MLX_SUBMODULES if path != "backends/mlx/third-party/mlx"]
 # The ROCm build compiles ExecuTorch's native ggml engine, whose CMake needs ggml's sources.
 NATIVE_SUBMODULES = ["backends/native/third-party/llama.cpp"]
+# What released metadata records as the ExecuTorch source when the submodule is fetched over SSH, as a
+# private fork is: the public project it is based on, marked as patched, since the pinned revision is a
+# commit of the patched source and may not exist upstream. Wheels and source archives never name the fork.
+PUBLIC_REPOSITORY = "ExecuTorch with patches, based on https://github.com/pytorch/executorch"
+
+
+def published_repository(url: str) -> str:
+    """The ExecuTorch repository that released metadata records for this submodule URL."""
+    if url.startswith("ssh://") or re.fullmatch(r"[^/@:\s]+@[^/:\s]+:\S+", url):
+        return PUBLIC_REPOSITORY
+    return url
 
 
 def required_submodules(*, all_backends: bool = False) -> list[str]:
@@ -56,7 +67,7 @@ def source_metadata() -> dict[str, str]:
         repository = git(
             ROOT, "config", "--file", ".gitmodules", "--get", f"submodule.{SUBMODULE}.url"
         ).strip()
-        return {"repository": repository, "revision": entry[1]}
+        return {"repository": published_repository(repository), "revision": entry[1]}
     path = ROOT / "third-party/executorch-source.json"
     if not path.is_file():
         raise RuntimeError("ExecuTorch pin is missing; use a Git checkout or source distribution")
