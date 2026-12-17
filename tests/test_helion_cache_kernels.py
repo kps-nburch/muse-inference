@@ -47,7 +47,7 @@ def test_helion_attention_setting_sets_the_worker_environment(
     else:
         monkeypatch.setenv(glimmer.HELION_CACHE_KERNELS_ENV, inherited)
     env = glimmer.worker_environment(load_settings(overrides))
-    assert (None if env is None else env[glimmer.HELION_CACHE_KERNELS_ENV]) == expected
+    assert (env or {}).get(glimmer.HELION_CACHE_KERNELS_ENV) == expected
     # The server's own environment is left as it was.
     assert os.environ.get(glimmer.HELION_CACHE_KERNELS_ENV) == inherited
 
@@ -129,7 +129,7 @@ def test_device_optimized_linears_setting_sets_the_worker_environment(
     else:
         monkeypatch.setenv(glimmer.HELION_LINEAR_KERNELS_ENV, inherited)
     env = glimmer.worker_environment(load_settings(overrides))
-    assert (None if env is None else env[glimmer.HELION_LINEAR_KERNELS_ENV]) == expected
+    assert (env or {}).get(glimmer.HELION_LINEAR_KERNELS_ENV) == expected
     assert os.environ.get(glimmer.HELION_LINEAR_KERNELS_ENV) == inherited
 
 

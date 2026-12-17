@@ -70,6 +70,10 @@ device_optimized_linears = true
 [backends.cuda]
 dflash = false
 
+# Use all Helion prefill kernels in a CUDA model on a matching GPU.
+# Set false to use the standard kernels for both attention and GEMMs.
+helion_kernels = true
+
 # .ptn models (ExecuTorch's native backend).
 [backends.native]
 # "auto" uses the GPU when one is present, else the CPU; "gpu" or "cpu" forces one.

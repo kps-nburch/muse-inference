@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import platform
 import sys
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from .resources import resource_path
 CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
 #: Settings a running server does not advertise: script mode reuses one only when none is set.
 UNADVERTISED_SETTINGS = frozenset({
-    "tokenizer", "kv_storage", "helion_attention", "device_optimized_linears", "native_device",
+    "tokenizer", "kv_storage", "helion_kernels", "helion_attention", "device_optimized_linears", "native_device",
     "native_dflash_on_cpu", "dflash_draft", "native_dflash_stats", "native_dflash_max_verify_rows",
     "native_cpu_threads", "native_kv_storage",
 })
@@ -138,8 +139,13 @@ by the client on each request.""",
         help="KV storage of the full-attention layers; q4_gs32_zpf16 keeps them in 4 bits (default: the worker's, unquantized on Mac)",
     )
     command.add_argument(
+        "--helion-kernels", action=argparse.BooleanOptionalAction, default=None,
+        help="CUDA: run all exported Helion prefill kernels (attention and any int4 x int8 GEMMs) "
+        f"on a matching GPU (default: {default_value('helion_kernels')})",
+    )
+    command.add_argument(
         "--helion-attention", action=argparse.BooleanOptionalAction, default=None,
-        help=f"Mac: run the built-in Helion attention kernels on Apple M-series chips (default: {default_value('helion_attention')})",
+        help="Mac only: run the built-in Helion attention kernels for Apple M-series chips (on by default)",
     )
     command.add_argument(
         "--device-optimized-linears", action=argparse.BooleanOptionalAction, default=None,
@@ -293,6 +299,11 @@ def main(argv: list[str] | None = None) -> int:
 
             raise ValueError(missing_model_hint())
         model = resolve_model(model)
+        if model.suffix == ".pte" and platform.system() == "Linux" and "helion_attention" in values:
+            raise ValueError(
+                "helion_attention is Mac-only. On CUDA use [backends.cuda] helion_kernels "
+                "or serve --helion-kernels / --no-helion-kernels."
+            )
         if model.suffix == ".ptn":
             settings = settings.model_copy(update={"dflash": ptn_dflash(model, settings, values, args, pulled)})
         elif settings.dflash_draft and not args.dflash_draft:

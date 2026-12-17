@@ -67,6 +67,10 @@ Set `MODEL_PATH` to your local `.pte` or `.ptn` file and pass its matching token
 muse-inference serve --model "$MODEL_PATH" --tokenizer tokenizers/glimmer_1_5
 ```
 
+For CUDA, export directly with ExecuTorch and keep `aoti_cuda_blob.ptd` beside the `.pte`. The worker uses the model’s Helion prefill kernels (attention and any int4 × int8 GEMMs) by default on a matching GPU. Otherwise it uses the standard kernels. Serving does not require the Helion Python package.
+
+Set `helion_kernels = false` under `[backends.cuda]` or pass `serve --no-helion-kernels` to disable them. `--helion-kernels` overrides a disabled config. On Mac, `helion_attention` and `device_optimized_linears` remain independent.
+
 </details>
 
 <details>

@@ -287,12 +287,14 @@ HELION_CACHE_KERNELS_ENV = "ET_MLX_ENABLE_HELION_CACHE_KERNELS"
 #: the operator's linears it carries beside them otherwise. Each app starts its
 #: worker with it set from its device_optimized_linears setting.
 HELION_LINEAR_KERNELS_ENV = "ET_MLX_ENABLE_HELION_LINEAR_KERNELS"
+#: The CUDA worker selects one prefill method for attention and any Helion GEMMs.
+CUDA_HELION_KERNELS_ENV = "ET_CUDA_ENABLE_HELION_ATTENTION"
 
 
 def worker_environment(settings: Settings) -> dict[str, str] | None:
-    """The environment an app starts its worker with: this process's, with the
-    Helion attention and device-optimized linear settings on a Mac. None
-    (elsewhere) inherits it unchanged."""
+    """Set kernel options for this worker without changing the server environment."""
+    if platform.system() == "Linux":
+        return {**os.environ, CUDA_HELION_KERNELS_ENV: "1" if settings.helion_kernels else "0"}
     if platform.system() != "Darwin":
         return None
     return {
@@ -587,10 +589,11 @@ def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_s
 
     if model.suffix == ".ptn" and not native_serving_supported():
         raise ValueError("This installation cannot serve .ptn models: its worker lacks ExecuTorch's native backend.")
-    worker_env = worker_environment(settings)
     if model.suffix == ".ptn" and platform.system() == "Linux":
-        worker_env = use_rocm_runtime(worker_env)
+        worker_env = use_rocm_runtime(None)
         settings = resolve_native_device(settings, worker_env)
+    else:
+        worker_env = worker_environment(settings)
     options = [*server_options(model, settings), "--api-dialect", api_dialect]
     if evict_idle_sessions:
         options.append("--evict-idle-sessions")

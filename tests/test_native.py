@@ -953,6 +953,7 @@ def test_only_the_worker_gets_the_rocm_runtime(rocm, tmp_path, monkeypatch, laun
     else:
         glimmer.build_app(tmp_path / "glimmer.ptn", settings, api_dialect="openai", evict_idle_sessions=False)
         (env,) = launched
+        assert env.get("ET_CUDA_ENABLE_HELION_ATTENTION") == before.get("ET_CUDA_ENABLE_HELION_ATTENTION")
         assert env["LD_LIBRARY_PATH"] == f"{site / '_rocm_sdk_core/lib'}:{site / '_rocm_sdk_libraries/lib'}:/existing/lib"
     assert dict(glimmer.os.environ) == before
 
