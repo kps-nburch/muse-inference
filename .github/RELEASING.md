@@ -32,11 +32,6 @@ builder are in **Linux CUDA** below. All three of `darwin-arm64`,
 `linux-x86_64-cuda-13_2` and `linux-x86_64-rocm-10_0` are required. There is no
 automatic fallback to a partial platform set.
 
-For 0.1.0rc3 the `linux-x86_64-cuda-13_2` row is removed: RC3 publishes the
-Mac and ROCm wheels only, because CUDA PTEs exported before ExecuTorch #25621
-don't load on its runtime. CUDA users stay on 0.1.0rc2 until the catalog CUDA
-PTEs are re-exported and the row is restored.
-
 Platform workflows are reusable `workflow_call` workflows, called from the
 same commit as the coordinator. They do not publish independently.
 
