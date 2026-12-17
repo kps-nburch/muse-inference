@@ -74,6 +74,19 @@ Set `helion_kernels = false` under `[backends.cuda]` or pass `serve --no-helion-
 </details>
 
 <details>
+<summary>Serve images with a .ptn model</summary>
+
+A `.ptn` model reads images through a separate vision package, a `.ptn` exported from the same model. Pass it beside the model:
+
+```sh
+muse-inference serve --model /path/to/model.ptn --native-vision-ptn /path/to/vision.ptn
+```
+
+The launcher refuses a vision package whose recorded source differs from the model's. DFlash stays on with images when the installed launcher supports it; otherwise `serve` turns it off and prints one line. The ExecuTorch revision this release is built from does not serve images with `.ptn` models yet: until it is updated, `serve` stops with "This installation cannot serve images with .ptn models: its launcher has no native vision support." Text-only serving is unaffected.
+
+</details>
+
+<details>
 <summary>Install from source</summary>
 
 CUDA builds on Linux require Git, Make, the CUDA 13.2 toolkit, and a C++ toolchain with a GCC 12+ runtime. For a ROCm build, see [Building from source](docs/rocm.md#building-from-source).

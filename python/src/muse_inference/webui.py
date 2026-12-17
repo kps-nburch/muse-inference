@@ -16,6 +16,7 @@ import httpx
 from platformdirs import user_data_path
 
 from .config import Settings
+from .glimmer import accepts_images
 from .launch import _stop_server, _terminate
 from .runtime import bind_server, serve, supports_images
 
@@ -23,8 +24,11 @@ WEBUI_PORT = 8080
 STARTUP_TIMEOUT = 300
 
 
-def _environment(data: Path, origin: str, webui_origin: str, model: Path, model_id: str) -> dict[str, str]:
-    images = supports_images(model)
+def _environment(
+    data: Path, origin: str, webui_origin: str, model: Path, model_id: str, images: bool | None = None
+) -> dict[str, str]:
+    if images is None:
+        images = supports_images(model)
     env = os.environ.copy()
     # Keep the separate installation and its persistent key independent of the caller.
     for key in (
@@ -167,7 +171,9 @@ def launch_open_webui(model: Path, settings: Settings) -> int:
                         webui = subprocess.Popen(
                             [binary, "serve", "--host", "127.0.0.1", "--port", str(WEBUI_PORT)],
                             cwd=data,
-                            env=_environment(data, origin, webui_origin, model, settings.model_id),
+                            env=_environment(
+                                data, origin, webui_origin, model, settings.model_id, images=accepts_images(model, settings)
+                            ),
                             start_new_session=True,
                             stdin=subprocess.DEVNULL,
                             stdout=log,
