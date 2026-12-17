@@ -25,18 +25,7 @@ def test_helion_attention_setting_reaches_the_cuda_worker(
         monkeypatch.delenv(glimmer.CUDA_HELION_ATTENTION_ENV, raising=False)
     else:
         monkeypatch.setenv(glimmer.CUDA_HELION_ATTENTION_ENV, inherited)
-    glimmer.apply_helion_attention(load_settings(overrides))
-    assert os.environ.get(glimmer.CUDA_HELION_ATTENTION_ENV) == expected
-
-
-@pytest.mark.parametrize(("system", "expected"), [("Linux", True), ("Darwin", False)])
-def test_helion_attention_is_a_cuda_backend_setting(monkeypatch, system, expected):
-    monkeypatch.setattr(platform, "system", lambda: system)
-    assert load_settings({}).helion_attention is expected
-
-
-def test_helion_attention_is_a_serve_flag():
-    from muse_inference import cli
-
-    assert cli.parser().parse_args(["serve", "--no-helion-attention"]).helion_attention is False
-    assert cli.parser().parse_args(["serve"]).helion_attention is None
+    env = glimmer.worker_environment(load_settings(overrides))
+    assert env.get(glimmer.CUDA_HELION_ATTENTION_ENV) == expected
+    # The server's own environment is left as it was.
+    assert os.environ.get(glimmer.CUDA_HELION_ATTENTION_ENV) == inherited

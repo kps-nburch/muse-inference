@@ -6,6 +6,7 @@ import ast
 import json
 import os
 import platform
+import re
 import runpy
 import shutil
 import subprocess
@@ -39,10 +40,11 @@ def gcc_runtime_notices(openmp: bool, share: Path = Path("/usr/share")) -> list[
 
 
 def _inject_serving_factories(source: str) -> str:
-    """Expose per-app constructors in the pinned bootstrap without forking its worker lifecycle."""
+    """Expose per-app constructors and worker environment in the pinned bootstrap without forking its worker lifecycle."""
     for old, new in (
         ("def build_app_from_args(args):", "def build_app_from_args(args, *, template_factory=ChatTemplate, "
-         "chat_factory=legacy.MuseGlimmerServingChat):"),
+         "chat_factory=legacy.MuseGlimmerServingChat, worker_env=None):"),
+        ("                _worker_command(args),\n", "                _worker_command(args),\n                env=worker_env,\n"),
         ("    template = ChatTemplate(\n", "    template = template_factory(\n"),
         ("                yield legacy.MuseGlimmerServingChat(\n", "                yield chat_factory(\n"),
     ):
@@ -50,6 +52,30 @@ def _inject_serving_factories(source: str) -> str:
             raise ValueError(f"ExecuTorch serve_batching.py changed; review serving factory integration: {old.strip()}")
         source = source.replace(old, new)
     return source
+
+
+def license_files(directory: Path) -> list[Path]:
+    """A dependency's license and notice files, whatever their exact names."""
+    if not directory.is_dir():
+        return []
+    return sorted(
+        path for path in directory.iterdir()
+        if path.is_file() and path.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE"))
+    )
+
+
+def stb_directory(build: Path) -> Path:
+    """The STB headers a native build compiled in, as it was configured."""
+    stb = Path(os.environ.get("MUSE_INFERENCE_STB_INCLUDE_DIR", build / "_deps/stb-src"))
+    cache = build / "CMakeCache.txt"
+    if "MUSE_INFERENCE_STB_INCLUDE_DIR" not in os.environ and cache.is_file():
+        for line in cache.read_text().splitlines():
+            if line.startswith("MUSE_GLIMMER_STB_INCLUDE_DIR:"):
+                value = line.split("=", 1)[1]
+                if value:
+                    stb = Path(value)
+                break
+    return stb
 
 
 def stage(source: Path, worker_dir: Path, *, editable: bool = False) -> None:
@@ -65,26 +91,72 @@ def stage(source: Path, worker_dir: Path, *, editable: bool = False) -> None:
     print(f"Packaged {platform.system()} runtime from ExecuTorch {revision}")
 
 
+def rocm_provenance(payload: Path) -> dict:
+    """Read and check what ExecuTorch's native build recorded about a ROCm payload."""
+    rocm = runpy.run_path(str(ROOT / "packaging/rocm.py"))
+    manifest = payload / "payload.json"
+    if not manifest.is_file():
+        raise ValueError(f"ROCm payload has no payload.json: {payload}")
+    recorded = json.loads(manifest.read_text())
+    if not (
+        isinstance(recorded.get("repository"), str)
+        and re.fullmatch(r"[0-9a-f]{40}", str(recorded.get("revision")))
+        and recorded.get("rocm_version") == rocm["ROCM_VERSION"]
+        and re.fullmatch(r"gfx[0-9a-z]+(?:;gfx[0-9a-z]+)*", str(recorded.get("gpu_targets")))
+        and recorded.get("ggml_backend_dl") is True
+    ):
+        raise ValueError(
+            f"ROCm payload must record repository, revision, rocm_version {rocm['ROCM_VERSION']}, "
+            "gpu_targets and ggml_backend_dl"
+        )
+    missing = [name for name in rocm["REQUIRED_MODULES"] if not (payload / name).is_file()]
+    if missing:
+        raise ValueError(f"ROCm payload misses runtime-loaded modules: {', '.join(missing)}")
+    unlicensed = [name for name in rocm["PAYLOAD_LICENSES"] if not any((payload / "licenses" / name).glob("*"))]
+    if unlicensed:
+        raise ValueError(f"ROCm payload misses licenses/ for: {', '.join(unlicensed)}")
+    metadata = {key: recorded[key] for key in ("repository", "revision")}
+    metadata.update(backend="rocm", rocm_version=recorded["rocm_version"], gpu_targets=recorded["gpu_targets"], ggml_backend_dl=True)
+    for key in ("distribution", "local_changes"):
+        if key in recorded:
+            metadata[key] = str(recorded[key])
+    return metadata
+
+
 def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool) -> str:
     acquisition = runpy.run_path(str(ROOT / "packaging/source.py"))
-    metadata = acquisition["source_metadata"]()
-    revision = metadata["revision"]
-    acquisition["validate_checkout"](source, revision, editable=editable)
-    if editable:
-        local_changes = acquisition["local_source_hash"](source)
-        if local_changes:
-            metadata["local_changes"] = local_changes
+    linux = platform.system() == "Linux"
+    rocm = linux and os.environ.get("MUSE_INFERENCE_NATIVE_BACKEND") == "rocm"
+    cuda = linux and not rocm
+    if rocm:
+        metadata = rocm_provenance(worker_dir)
+        revision = metadata["revision"]
+        if "MUSE_INFERENCE_EXECUTORCH_SOURCE" not in os.environ:
+            pinned = acquisition["source_metadata"]()["revision"]
+            if pinned != revision:
+                raise ValueError(f"The ROCm payload was built from ExecuTorch {revision}, not the pinned {pinned}")
+        # The launcher comes from this checkout, any checkout: it must hold what the payload records.
+        acquisition["validate_checkout"](source, revision, editable=editable)
+        if editable and acquisition["local_source_hash"](source) != metadata.get("local_changes", ""):
+            raise ValueError(f"ExecuTorch at {source} has other local changes than the ROCm payload was built with")
+    else:
+        metadata = acquisition["source_metadata"]()
+        revision = metadata["revision"]
+        acquisition["validate_checkout"](source, revision, editable=editable)
+        if editable:
+            local_changes = acquisition["local_source_hash"](source)
+            if local_changes:
+                metadata["local_changes"] = local_changes
     worker = worker_dir / "muse_glimmer_batching_worker"
-    cuda = platform.system() == "Linux"
     if cuda:
         metadata["backend"] = "cuda"
         metadata["cuda_version"] = "13.2"
         metadata["cuda_architectures"] = os.environ.get("TORCH_CUDA_ARCH_LIST", "native")
-    artifacts = [worker] if cuda else [worker, worker_dir / "mlx.metallib"]
+    artifacts = [worker] if linux else [worker, worker_dir / "mlx.metallib"]
     for path in artifacts:
         if not path.is_file():
             raise ValueError(f"Missing native artifact: {path}")
-    if not cuda:
+    if not linux:
         architecture = subprocess.check_output(["lipo", "-archs", str(worker)], text=True).strip()
         if architecture != "arm64":
             raise ValueError(f"Expected an arm64 worker, found {architecture}")
@@ -134,52 +206,52 @@ def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool) -> 
     (vendor / "provenance.json").write_text(json.dumps(metadata, indent=2) + "\n")
     native = package / "_native"
     native.mkdir()
-    if cuda:
-        linux = runpy.run_path(str(ROOT / "packaging/linux.py"))
-        linux["bundle"](worker, native)
+    if rocm:
+        bundler = runpy.run_path(str(ROOT / "packaging/linux.py"))
+        patterns = runpy.run_path(str(ROOT / "packaging/rocm.py"))["MODULE_PATTERNS"]
+        modules = sorted({path for pattern in patterns for path in worker_dir.glob(pattern)})
+        # The ROCm runtime and the GCC runtime that manylinux_2_34 provides stay on the system.
+        system = bundler["rocm_runtime_libraries"](metadata["rocm_version"]) | bundler["CXX_RUNTIME_LIBRARIES"]
+        bundler["bundle"](worker, native, modules=modules, system=system)
+    elif cuda:
+        bundler = runpy.run_path(str(ROOT / "packaging/linux.py"))
+        bundler["bundle"](worker, native)
     else:
         for path in artifacts:
             shutil.copy2(path, native / path.name)
     notices = []
     license_roots = [
-        *(acquisition["required_submodules"]() if cuda else acquisition["MLX_SUBMODULES"]),
+        *(acquisition["required_submodules"]() if linux else acquisition["MLX_SUBMODULES"]),
         "extension/llm/tokenizers/third-party/abseil-cpp",
         "extension/llm/tokenizers/third-party/sentencepiece",
         "extension/llm/tokenizers/third-party/re2",
         "extension/llm/tokenizers/third-party/pcre2",
     ]
-    build = worker_dir.parents[2]
-    stb = Path(os.environ.get("MUSE_INFERENCE_STB_INCLUDE_DIR", build / "_deps/stb-src"))
-    cache = build / "CMakeCache.txt"
-    if "MUSE_INFERENCE_STB_INCLUDE_DIR" not in os.environ and cache.is_file():
-        for line in cache.read_text().splitlines():
-            if line.startswith("MUSE_GLIMMER_STB_INCLUDE_DIR:"):
-                value = line.split("=", 1)[1]
-                if value:
-                    stb = Path(value)
-                break
-    fmt = build / "executorch/backends/mlx/mlx/_deps/fmt-src"
-    fetched = [stb] if cuda else [stb, fmt]
+    if rocm:
+        # A ROCm payload carries the licenses of everything from outside ExecuTorch's tree,
+        # labelled by name, so it stages from anywhere.
+        rocm_build = runpy.run_path(str(ROOT / "packaging/rocm.py"))
+        license_roots = list(rocm_build["LICENSE_ROOTS"])
+        fetched = [worker_dir / "licenses" / name for name in rocm_build["PAYLOAD_LICENSES"]]
+    else:
+        build = worker_dir.parents[2]
+        stb = stb_directory(build)
+        fmt = build / "executorch/backends/mlx/mlx/_deps/fmt-src"
+        fetched = [stb] if linux else [stb, fmt]
     for directory in [*(source / relative for relative in license_roots), *fetched]:
         relative = (
             str(directory.relative_to(source))
             if directory.is_relative_to(source)
             else directory.name.removesuffix("-src")
         )
-        paths = (
-            sorted(
-                p
-                for p in directory.iterdir()
-                if p.is_file()
-                and p.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE"))
-            )
-            if directory.is_dir()
-            else []
-        )
+        paths = license_files(directory)
         if not paths:
             raise ValueError(f"Missing native dependency license: {directory}")
         for path in paths:
-            notices.append(f"--- {relative}/{path.name} ---\n\n{path.read_text()}\n")
+            text = path.read_text()
+            if not text.strip():
+                raise ValueError(f"Empty native dependency license: {path}")
+            notices.append(f"--- {relative}/{path.name} ---\n\n{text}\n")
     if cuda:
         toolkit = Path(shutil.which("nvcc")).resolve().parents[1]
         eula = toolkit / "EULA.txt"

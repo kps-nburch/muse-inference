@@ -48,7 +48,7 @@ jobs:
       - name: Check local Metal smoke model
         env:
           MUSE_INFERENCE_MODEL_PATH: ${{ inputs.model-path }}
-        run: python packaging/smoke_wheel.py --check-model-only --model "$MUSE_INFERENCE_MODEL_PATH"
+        run: python packaging/smoke_wheel.py --check-model-only --format pte --model "$MUSE_INFERENCE_MODEL_PATH"
       - name: Build wheel
         run: |
           source .github/scripts/native-build-cache.sh
@@ -105,7 +105,7 @@ jobs:
         if: matrix.python == '3.13'
         env:
           MUSE_INFERENCE_MODEL_PATH: ${{ inputs.model-path }}
-        run: python packaging/smoke_wheel.py --model "$MUSE_INFERENCE_MODEL_PATH"
+        run: python packaging/smoke_wheel.py --format pte --model "$MUSE_INFERENCE_MODEL_PATH"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

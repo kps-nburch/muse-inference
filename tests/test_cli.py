@@ -1,4 +1,5 @@
 import platform
+import re
 import socket
 from unittest.mock import Mock
 
@@ -224,7 +225,7 @@ def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_pat
     model.touch()
     script = tmp_path / "run.py"
     script.touch()
-    pulled = Mock(path=model)
+    pulled = Mock(path=model, files=None)
     pulled.model_dump.return_value = {"tokenizer": "tokenizers/glimmer_1_0"}
     monkeypatch.setattr(download, "default_model", lambda: pulled)
     monkeypatch.setattr(launch, "reusable_server", Mock(side_effect=AssertionError("tokenizer cannot be verified")))
@@ -233,6 +234,47 @@ def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_pat
     assert main(["serve", "--tokenizer", "tokenizers/glimmer_1_5", str(script)]) == 0
     chosen, settings, *_ = start.call_args.args
     assert chosen == model and settings.tokenizer == str(resource_path("tokenizers/glimmer_1_5"))
+
+
+@pytest.mark.parametrize(
+    ("flags", "config"),
+    [
+        (["--kv-storage", "q4_gs32_zpf16"], None),
+        (["--no-helion-attention"], None),
+        (["--helion-attention"], None),
+        (["--no-device-optimized-linears"], None),
+        (["--native-device", "cpu"], None),
+        (["--native-dflash-on-cpu"], None),
+        (["--dflash-draft", "/missing/dflash2.ptn"], None),
+        (["--native-dflash-stats"], None),
+        (["--native-dflash-max-verify-rows", "24"], None),
+        (["--native-cpu-threads", "16"], None),
+        (["--native-kv-storage", "q4_1"], None),
+        ([], 'kv_storage = "q4_gs32_zpf16"\n'),
+        ([], "[backends.metal]\nhelion_attention = false\n[backends.cuda]\nhelion_attention = false\n"),
+    ],
+)
+def test_requested_serving_settings_start_own_script_server(tmp_path, monkeypatch, flags, config):
+    # A running server cannot show its KV storage, Helion setting, native device or DFlash
+    # draft, so a script asking for any of them must not reuse one that may run with another.
+    from muse_inference import download, launch
+
+    model = tmp_path / "selected.pte"
+    model.touch()
+    script = tmp_path / "run.py"
+    script.touch()
+    pulled = Mock(path=model, files=None)
+    pulled.model_dump.return_value = {}
+    monkeypatch.setattr(download, "default_model", lambda: pulled)
+    monkeypatch.setattr(launch, "reusable_server", Mock(side_effect=AssertionError("cannot be verified")))
+    start = Mock(return_value=0)
+    monkeypatch.setattr(launch, "launch_script", start)
+    if config is not None:
+        path = tmp_path / "config.toml"
+        path.write_text(config)
+        flags = [*flags, "--config", str(path)]
+    assert main(["serve", *flags, str(script)]) == 0
+    assert start.call_args.args[0] == model
 
 
 def test_invalid_tokenizer_flag_explains_directory_requirement(tmp_path, capsys):
@@ -273,7 +315,7 @@ def test_default_serve_reports_missing_model(capsys, tmp_path, monkeypatch):
 def test_invalid_model_path_is_reported(tmp_path, name, capsys):
     (tmp_path / "model.json").write_text("{}")
     assert main(["serve", "--model", str(tmp_path / name)]) == 1
-    assert "Expected an existing .pte file" in capsys.readouterr().err
+    assert "Expected an existing .pte or .ptn file" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("contents", [[], ["nested/model.pte"], ["first.pte", "second.pte"]])
@@ -288,7 +330,7 @@ def test_directory_requires_exactly_one_immediate_pte(tmp_path, contents, capsys
         assert "Pass the explicit file with --model" in error
         assert "first.pte" in error and "second.pte" in error
     else:
-        assert "No .pte file found directly" in error
+        assert "No .pte or .ptn file found directly" in error
 
 
 def test_explicit_file_still_works_in_directory_with_multiple_models(tmp_path, monkeypatch):
@@ -320,9 +362,239 @@ def test_no_dflash_overrides_enabled_config(tmp_path, monkeypatch):
 @pytest.mark.parametrize("setting", [
     "port = 0", "concurrency = -1", "unknown = 1", "backends = 1",
     "[backends.cdua]\ncontext = 4096", "[backends.cuda]\nunknown = 1",
+    "[backends.native]\nunknown = 1", "[backends.native]\ndevice = \"tpu\"", "[backends.native]\nkv_cache = \"q8\"",
 ])
 def test_invalid_configuration_is_rejected(tmp_path, setting):
     path = tmp_path / "config.toml"
     path.write_text(setting)
     with pytest.raises(ValueError):
         load_settings({}, path)
+
+
+@pytest.mark.parametrize(("backend", "hint"), [
+    ("rocm", "Pass --model /path/to/model.ptn; the bundled catalog lists no .ptn yet."),
+    (None, "Run muse-inference pull glimmer_1_0 or pass --model /path/to/model.pte."),
+])
+def test_serve_without_a_model_names_what_this_build_serves(monkeypatch, capsys, backend, hint):
+    from muse_inference import download
+
+    monkeypatch.setattr(download, "default_model", lambda: None)
+    monkeypatch.setattr(download, "installed_backend", lambda: backend)
+    assert main(["serve"]) == 1
+    assert hint in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("system", ["Darwin", "Linux"])
+def test_ptn_settings_live_in_the_native_table_on_every_platform(tmp_path, monkeypatch, system):
+    monkeypatch.setattr(platform, "system", lambda: system)
+    defaults = load_settings({})
+    assert (defaults.native_device, defaults.native_kv_storage, defaults.native_dflash) == ("auto", "fp16", True)
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[backends.cuda]\ndflash = false\n"
+        '[backends.native]\ndevice = "cpu"\nkv_cache = "q4_1"\ndflash = false\ndflash_draft = "/models/dflash2.ptn"\n'
+    )
+    settings = load_settings({}, path)
+    assert (settings.native_device, settings.native_kv_storage, settings.native_dflash) == ("cpu", "q4_1", False)
+    assert settings.dflash_draft == "/models/dflash2.ptn"
+    path.write_text('[backends.native]\ndflash_draft = ""\n')
+    assert load_settings({}, path).dflash_draft is None
+
+
+@pytest.mark.parametrize(("setting", "message"), [
+    ('native_device = "cpu"', "Set native_device as device in the [backends.native] table"),
+    ('native_kv_storage = "q4_1"', "Set native_kv_storage as kv_cache in the [backends.native] table"),
+    ('dflash_draft = "/models/dflash.ptn"', "Move dflash_draft into the [backends.native] table"),
+    ('device = "cpu"', "device is a setting of .ptn models: put it in the [backends.native] table"),
+    ('kv_cache = "q4_1"', "kv_cache is a setting of .ptn models: put it in the [backends.native] table"),
+    ("[backends.cuda]\ndevice = \"cpu\"", "device is a setting of .ptn models"),
+    ("[backends.native]\nnative_cpu_threads = 8", "pass --native-cpu-threads to serve"),
+    ("[backends.native]\nnative_dflash_on_cpu = true", "pass --native-dflash-on-cpu to serve"),
+    ("[backends.cuda]\nnative_device = \"cpu\"", "Set native_device as device"),
+    ("native_dflash_on_cpu = true", "pass --native-dflash-on-cpu to serve"),
+    ("native_cpu_threads = 8", "pass --native-cpu-threads to serve"),
+    ("native_dflash_stats = true", "pass --native-dflash-stats to serve"),
+    ("native_dflash_max_verify_rows = 24", "pass --native-dflash-max-verify-rows to serve"),
+])
+def test_ptn_settings_have_one_place_and_test_knobs_none_in_config(tmp_path, setting, message):
+    path = tmp_path / "config.toml"
+    path.write_text(setting)
+    with pytest.raises(ValueError, match=re.escape(message)):
+        load_settings({}, path)
+
+
+@pytest.mark.parametrize(("table", "flags", "dflash", "note"), [
+    # A copied default config keeps DFlash on, so a configured draft is served.
+    ('dflash = true\ndflash_draft = "{draft}"', [], True, False),
+    ('dflash_draft = "{draft}"', [], True, False),
+    ('dflash = false\ndflash_draft = "{draft}"', [], False, True),
+    ('dflash = false', ["--dflash-draft", "{draft}"], True, False),
+    ('dflash = true', ["--no-dflash"], False, False),
+])
+def test_ptn_dflash_follows_the_native_table_not_the_platform_table(tmp_path, monkeypatch, capsys, table, flags,
+                                                                    dflash, note):
+    from muse_inference import runtime
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")  # [backends.cuda] turns DFlash off for a .pte
+    model = tmp_path / "models/glimmer.ptn"
+    model.parent.mkdir()
+    model.write_bytes(b"ptn")
+    draft = tmp_path / "drafts/dflash2.ptn"
+    draft.parent.mkdir()
+    draft.write_bytes(b"draft")
+    config = tmp_path / "config.toml"
+    config.write_text("[backends.native]\n" + table.format(draft=draft) + "\n")
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    args = [arg.format(draft=draft) for arg in flags]
+    assert main(["serve", "--model", str(model), "--config", str(config), *args]) == 0
+    assert serve.call_args.args[1].dflash is dflash
+    assert ("A DFlash draft is set, but DFlash is off" in capsys.readouterr().err) is note
+
+
+@pytest.mark.parametrize(("system", "flags", "pulled"), [("Darwin", [], False), ("Linux", ["--dflash"], False),
+                                                       ("Linux", [], True)])
+def test_the_native_table_draft_never_reaches_a_pte(tmp_path, monkeypatch, system, flags, pulled):
+    from muse_inference import download, runtime
+
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "mac_ver", lambda: ("26.2", (), "arm64"))
+    model = tmp_path / "model.pte"
+    model.write_bytes(b"pte")
+    (tmp_path / "aoti_cuda_blob.ptd").write_bytes(b"ptd")
+    config = tmp_path / "config.toml"
+    config.write_text(f'[backends.native]\ndflash_draft = "{tmp_path / "dflash2.ptn"}"\n')
+    args = ["serve", "--config", str(config), *flags]
+    if pulled:
+        monkeypatch.setattr(download, "default_model", lambda: download.PulledModel(path=model, dflash=True))
+    else:
+        args += ["--model", str(model)]
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(args) == 0
+    settings = serve.call_args.args[1]
+    assert settings.dflash_draft is None and settings.dflash is True
+    # The options a .pte is served with: its own DFlash program, no draft.
+    from muse_inference import glimmer
+
+    monkeypatch.setattr(glimmer, "installed_backend", lambda: None)
+    assert "--dflash-draft" not in glimmer.server_options(model, settings)
+
+
+@pytest.fixture
+def serve_with_startup_error(tmp_path, monkeypatch):
+    """Run the real server on a free port with an app whose startup raises `error`."""
+    import sys
+    import types
+    from contextlib import asynccontextmanager
+
+    from fastapi import FastAPI
+    from muse_inference import glimmer, runtime
+
+    class WorkerError(RuntimeError):
+        pass
+
+    names = ("_vendor", "_vendor.llm_server", "_vendor.llm_server.hud", "_vendor.llm_server.hud.metrics", "_vendor.llm_server.worker_client")
+    modules = {name: types.ModuleType(f"muse_inference.{name}") for name in names}
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    modules["_vendor.llm_server.hud.metrics"].Metrics = Mock
+    modules["_vendor.llm_server.worker_client"].WorkerError = WorkerError
+    settings = load_settings({})
+    (tmp_path / settings.worker).touch()
+    monkeypatch.setattr(runtime, "native_dir", lambda: tmp_path)
+
+    def serve(error):
+        @asynccontextmanager
+        async def lifespan(app):
+            raise error
+            yield
+
+        app = FastAPI(lifespan=lifespan)
+        app.state.telemetry = None
+        monkeypatch.setattr(glimmer, "build_app", lambda *args, **kwargs: app)
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            runtime.serve(tmp_path / "model.ptn", settings, listener)
+
+    return serve, WorkerError
+
+
+def test_worker_stopping_at_startup_is_reported_in_one_line(serve_with_startup_error, capsys):
+    import logging
+
+    serve, WorkerError = serve_with_startup_error
+    with pytest.raises(ValueError, match=r"^worker exited during startup \(exit code 1\)$"):
+        serve(WorkerError("worker exited during startup (exit code 1)"))
+    error = capsys.readouterr().err
+    assert "Traceback" not in error and "Application startup failed" not in error
+    assert logging.getLogger("uvicorn.error").filters == []
+
+
+def test_other_startup_errors_keep_the_server_traceback(serve_with_startup_error, capsys):
+    serve, _ = serve_with_startup_error
+    with pytest.raises(SystemExit):
+        serve(RuntimeError("broken adapter"))
+    error = capsys.readouterr().err
+    assert "Traceback" in error and "broken adapter" in error and "Application startup failed" in error
+
+
+def test_cli_exits_1_on_a_worker_startup_error(tmp_path, monkeypatch, capsys):
+    from muse_inference import runtime
+
+    model = tmp_path / "model.ptn"
+    model.write_bytes(b"ptn")
+    monkeypatch.setattr(runtime, "serve", Mock(side_effect=ValueError("worker exited during startup (exit code 1)")))
+    assert main(["serve", "--model", str(model)]) == 1
+    assert capsys.readouterr().err.endswith("muse-inference: worker exited during startup (exit code 1)\n")
+
+
+@pytest.mark.parametrize("worker", [True, False])
+def test_a_server_that_returns_after_a_failed_startup_still_fails(serve_with_startup_error, monkeypatch, worker):
+    import asyncio
+    import contextlib
+
+    import uvicorn
+
+    class ReturningServer:
+        """uvicorn releases whose run() returns, instead of exiting, when startup fails."""
+
+        def __init__(self, config):
+            self.config, self.started = config, False
+
+        def run(self, sockets=None):
+            async def startup():
+                pending = [{"type": "lifespan.startup"}]
+
+                async def receive():
+                    return pending.pop(0) if pending else {"type": "lifespan.shutdown"}
+
+                async def send(message):
+                    pass
+
+                with contextlib.suppress(Exception):
+                    await self.config.app({"type": "lifespan", "asgi": {"version": "3.0"}, "state": {}}, receive, send)
+
+            asyncio.run(startup())
+
+    monkeypatch.setattr(uvicorn, "Server", ReturningServer)
+    serve, WorkerError = serve_with_startup_error
+    if worker:
+        with pytest.raises(ValueError, match=r"^worker exited during startup \(exit code 1\)$"):
+            serve(WorkerError("worker exited during startup (exit code 1)"))
+    else:
+        with pytest.raises(SystemExit) as stopped:
+            serve(RuntimeError("broken adapter"))
+        assert stopped.value.code == 3
+
+
+def test_every_setting_is_compared_named_or_knowingly_reused_by_script_mode():
+    from muse_inference.cli import UNADVERTISED_SETTINGS
+    from muse_inference.config import Settings
+
+    # A running server advertises its model ID, and scripts find it at its address.
+    advertised, address = {"model_id"}, {"model", "host", "port"}
+    # Script mode reuses a running server whatever these say; a new setting must join one of these sets.
+    reused = {"worker", "tool_parser", "reasoning_efforts", "context", "concurrency", "prefix_cache_entries",
+              "prefix_checkpoint_prompt_end", "dflash", "dflash_n_draft", "native_dflash"}
+    assert set(Settings.model_fields) == advertised | address | UNADVERTISED_SETTINGS | reused
+    assert not UNADVERTISED_SETTINGS & (advertised | address | reused)

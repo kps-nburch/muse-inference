@@ -7,9 +7,15 @@ from unittest.mock import Mock, call
 
 import httpx
 import pytest
-from huggingface_hub.errors import HfHubHTTPError, LocalEntryNotFoundError
+from huggingface_hub.errors import (
+    GatedRepoError,
+    HfHubHTTPError,
+    LocalEntryNotFoundError,
+    RepositoryNotFoundError,
+    RevisionNotFoundError,
+)
 from muse_inference import catalog as model_catalog
-from muse_inference import download, runtime
+from muse_inference import download, glimmer, runtime
 from muse_inference.cli import main
 
 
@@ -386,14 +392,24 @@ def test_pull_forces_selected_export_only_when_requested(hub, catalog, force, en
     ]
 
 
+@pytest.mark.parametrize(("backend", "chosen"), [(None, "a.pte"), ("rocm", "a.ptn")])
+def test_an_export_directory_with_both_formats_gives_each_build_its_own(monkeypatch, backend, chosen):
+    from muse_inference import resources
+
+    monkeypatch.setattr(resources, "installed_backend", lambda: backend)
+    files = {"a.pte": 1, "a.ptn": 2, "aoti_cuda_blob.ptd": 4}
+    assert download._select_model(files, ".") == chosen
+
+
 @pytest.mark.parametrize(
     ("names", "variant", "message"),
     [
-        (["README.md"], None, "No .pte files"),
-        (["a/model.pte", "b/model.pte"], None, "No .pte files"),
-        (["model.pte"], "text-image", "No .pte files"),
-        (["a.pte", "b.pte"], None, "multiple .pte files"),
-        (["vision/first.pte", "vision/second.pte"], "text-image", "multiple .pte files"),
+        (["README.md"], None, "No .pte or .ptn files"),
+        (["a/model.pte", "b/model.pte"], None, "No .pte or .ptn files"),
+        (["model.pte"], "text-image", "No .pte or .ptn files"),
+        (["a.pte", "b.pte"], None, "multiple .pte or .ptn files"),
+        (["a.pte", "b.pte", "a.ptn", "b.ptn"], None, "multiple .pte or .ptn files"),
+        (["vision/first.pte", "vision/second.pte"], "text-image", "multiple .pte or .ptn files"),
     ],
 )
 def test_invalid_selection_does_not_download_or_change_default(
@@ -1125,3 +1141,306 @@ def test_remove_selected_export_uses_its_declared_companions(local_models):
     assert main(["pull", "--remove"]) == 0
     assert not extra.exists() and not cache.positions.exists() and not cache.vision.exists()
     assert cache.solo.exists()
+
+
+@pytest.fixture
+def ptn_catalog(tmp_path, monkeypatch):
+    path = tmp_path / "ptn-models.yaml"
+    path.write_text("""
+local:
+  backends:
+    cuda:
+      platform: linux-x86_64
+      default_variant: glimmer-cuda
+      variants:
+        glimmer-cuda: {repo_id: owner/pte, revision: abc123, directory: glimmer-cuda}
+        glimmer-native: {repo_id: owner/ptn, revision: abc123, directory: glimmer-native, files: [glimmer-native.ptn]}
+    metal:
+      platform: darwin-arm64
+      default_variant: glimmer-native
+      variants:
+        glimmer-native: {repo_id: owner/ptn, revision: abc123, directory: glimmer-native, files: [glimmer-native.ptn]}
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    return path
+
+
+@pytest.mark.parametrize("linux", [False, True])
+def test_pull_then_serve_ptn_export_from_catalog_override(hub, ptn_catalog, monkeypatch, capsys, linux):
+    if linux:
+        monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    filename = "glimmer-native/glimmer-native.ptn"
+    files(hub, filename, "glimmer-cuda/glimmer-cuda.pte", "README.md")
+    assert main(["pull", "local", "--variant", "glimmer-native"]) == 0
+    assert "Selected artifact: glimmer-native.ptn" in capsys.readouterr().out
+    hub.api.model_info.assert_called_once_with("owner/ptn", revision="abc123", files_metadata=True)
+    hub.fetch.assert_called_once_with("owner/ptn", filename, revision=hub.info.sha, force_download=False)
+    model = hub.snapshot / filename
+    assert download.default_model().path == model
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    assert serve.call_args.args[0] == model
+
+
+def test_a_ptn_export_ignores_pte_companions_beside_it(hub, ptn_catalog):
+    # A CUDA blob or position table next to a .ptn belongs to a .pte export, not to this one.
+    filename = "glimmer-native/glimmer-native.ptn"
+    files(hub, filename, "glimmer-native/aoti_cuda_blob.ptd", "glimmer-native/pos_embed.bin")
+    assert main(["pull", "local", "--variant", "glimmer-native"]) == 0
+    hub.fetch.assert_called_once_with("owner/ptn", filename, revision=hub.info.sha, force_download=False)
+    assert download.default_model().path == hub.snapshot / filename
+
+
+def test_the_rocm_build_pulls_only_ptn_exports(hub, ptn_catalog, monkeypatch, capsys):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    files(hub, "glimmer-native/glimmer-native.ptn", "glimmer-cuda/glimmer-cuda.pte", "README.md")
+    # The platform's default is the CUDA .pte, which the ROCm worker cannot run.
+    assert main(["pull", "local"]) == 1
+    err = capsys.readouterr().err
+    assert "This ROCm build serves .ptn exports, and 'local' export 'glimmer-cuda/glimmer-cuda.pte' is not one" in err
+    hub.fetch.assert_not_called()
+    assert main(["pull", "local", "--variant", "glimmer-native"]) == 0
+    assert "Selected artifact: glimmer-native.ptn" in capsys.readouterr().out
+
+
+def test_the_cuda_build_refuses_a_ptn_export_before_saving_it(hub, ptn_catalog, monkeypatch, capsys):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "cuda")
+    files(hub, "glimmer-native/glimmer-native.ptn", "glimmer-cuda/glimmer-cuda.pte")
+    hub.state.parent.mkdir(parents=True, exist_ok=True)
+    hub.state.write_text("/previous/model.pte\n")
+    assert main(["pull", "local", "--variant", "glimmer-native"]) == 1
+    assert "This CUDA build serves .pte exports, and 'local' variant 'glimmer-native'" in capsys.readouterr().err
+    hub.fetch.assert_not_called()
+    assert hub.state.read_text() == "/previous/model.pte\n"
+
+
+def test_the_rocm_build_removes_a_cached_pte_export_by_name(local_models, monkeypatch):
+    # The ROCm build cannot serve it, but can still delete it from the cache.
+    cache = local_models
+    assert main(["pull", "1.1-small", "--variant", "vision"]) == 0
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    assert main(["pull", "--remove", "1.1-small", "--variant", "vision"]) == 0
+    assert not cache.vision.exists() and not cache.positions.exists()
+    assert cache.solo.exists()
+
+
+def test_the_rocm_build_checks_the_exports_model_not_its_neighbours(hub, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    path = tmp_path / "rocm-models.yaml"
+    path.write_text("""
+local:
+  backends:
+    cuda:
+      platform: linux-x86_64
+      default_variant: listed
+      variants:
+        listed: {repo_id: owner/repo, revision: abc123, directory: listed}
+        drafted: {repo_id: owner/repo, revision: abc123, directory: drafted, files: [target.pte, dflash.ptn]}
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    files(hub, "listed/glimmer.ptn", "listed/dflash.ptn", "drafted/target.pte", "drafted/dflash.ptn")
+    # A directory-only entry whose model is a .ptn is servable, though it lists no files.
+    assert main(["pull", "local", "--variant", "listed"]) == 0
+    assert "Selected artifact: glimmer.ptn" in capsys.readouterr().out
+    # A .pte stays a .pte with a DFlash draft beside it.
+    assert main(["pull", "local", "--variant", "drafted"]) == 1
+    assert "'local' variant 'drafted' for linux-x86_64 is not one" in capsys.readouterr().err
+    assert all(call.args[1].startswith("listed/") for call in hub.fetch.call_args_list)
+
+
+def test_missing_catalog_override_is_reported(hub, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(tmp_path / "missing.yaml"))
+    assert main(["pull", "local"]) == 1
+    assert "MUSE_INFERENCE_CATALOG names a missing file" in capsys.readouterr().err
+    hub.api.model_info.assert_not_called()
+
+
+@pytest.mark.parametrize(("failure", "status", "expected", "absent"), [
+    (RevisionNotFoundError, 404, "export 'glimmer-native' is not available: owner/ptn has no revision abc123", "hf auth login"),
+    (RepositoryNotFoundError, 401, "If owner/ptn is private or gated, log in with `hf auth login`", "has no revision"),
+    (GatedRepoError, 403, "owner/ptn is gated: request access on its Hugging Face page", "has no revision"),
+])
+def test_hub_lookup_failures_keep_the_hub_reason(hub, ptn_catalog, capsys, failure, status, expected, absent):
+    hub.state.parent.mkdir()
+    hub.state.write_text("/previous/model.pte\n")
+    hub.api.model_info.side_effect = failure(
+        f"{status} Client Error: make sure you are authenticated",
+        response=httpx.Response(status, request=httpx.Request("GET", "https://example.com/api/models/owner/ptn")),
+    )
+    assert main(["pull", "local", "--variant", "glimmer-native"]) == 1
+    error = capsys.readouterr().err
+    assert expected in error
+    assert f"{status} Client Error: make sure you are authenticated" in error
+    assert absent not in error
+    hub.fetch.assert_not_called()
+    assert hub.state.read_text() == "/previous/model.pte\n"
+
+
+def test_remove_deletes_a_ptn_export(cached_export, capsys):
+    model, blob = cached_export.add("native/model.ptn", "model")
+    other, _ = cached_export.add("cuda/model.pte", "other")
+    cached_export.state.write_text(download.PulledModel(path=model).model_dump_json())
+    assert main(["pull", "--remove"]) == 0
+    assert "Removed artifact: model.ptn" in capsys.readouterr().out
+    assert not model.exists() and not model.is_symlink() and not blob.exists()
+    assert other.read_bytes() == b"other"
+
+
+@pytest.fixture
+def dflash_catalog(tmp_path, monkeypatch):
+    path = tmp_path / "dflash-models.yaml"
+    path.write_text("""
+local:
+  backends:
+    metal:
+      platform: darwin-arm64
+      default_variant: glimmer-dflash
+      variants:
+        glimmer-dflash: {repo_id: owner/ptn, revision: abc123, directory: glimmer-dflash, dflash: true, dflash_n_draft: 0, files: [glimmer.ptn, dflash.ptn]}
+        glimmer-dflash2: {repo_id: owner/ptn, revision: abc123, directory: glimmer-dflash2, dflash: true, dflash_n_draft: 0}
+        glimmer-solo: {repo_id: owner/ptn, revision: abc123, directory: glimmer-solo, files: [glimmer.ptn]}
+        glimmer-plain: {repo_id: owner/ptn, revision: abc123, directory: glimmer-plain}
+        glimmer-declared2: {repo_id: owner/ptn, revision: abc123, directory: glimmer-declared2, dflash: true, files: [glimmer.ptn, dflash2.ptn]}
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    return path
+
+
+@pytest.mark.parametrize(("variant", "fetched"), [
+    # A DFlash variant fetches the one draft serve uses, preferring DFlash over DFlash2.
+    ("glimmer-dflash2", ["glimmer.ptn", "dflash.ptn"]),
+    # A variant without DFlash fetches no draft.
+    ("glimmer-plain", ["glimmer.ptn"]),
+    # A declared list wins: drafts next to the export that it does not name are ignored.
+    ("glimmer-solo", ["glimmer.ptn"]),
+    ("glimmer-declared2", ["glimmer.ptn", "dflash2.ptn"]),
+])
+def test_pull_fetches_only_the_draft_serve_uses(hub, dflash_catalog, variant, fetched):
+    files(hub, *(f"{variant}/{name}" for name in ("glimmer.ptn", "dflash.ptn", "dflash2.ptn")))
+    assert main(["pull", "local", "--variant", variant]) == 0
+    assert [item.args[1] for item in hub.fetch.call_args_list] == [f"{variant}/{name}" for name in fetched]
+
+
+def test_pull_fetches_the_dflash_draft_and_serves_with_it(hub, dflash_catalog, monkeypatch):
+    files(hub, "glimmer-dflash/glimmer.ptn", "glimmer-dflash/dflash.ptn", "glimmer-solo/glimmer.ptn")
+    assert main(["pull", "local"]) == 0
+    assert [item.args[1] for item in hub.fetch.call_args_list] == [
+        "glimmer-dflash/glimmer.ptn",
+        "glimmer-dflash/dflash.ptn",
+    ]
+    model = hub.snapshot / "glimmer-dflash/glimmer.ptn"
+    selected = download.default_model()
+    assert (selected.path, selected.dflash, selected.dflash_n_draft) == (model, True, 0)
+    assert selected.files == ["glimmer.ptn", "dflash.ptn"]
+    monkeypatch.setattr(glimmer, "gpu_available", lambda: True)
+    monkeypatch.setattr(glimmer, "native_dflash_supported", lambda: True)
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    served, settings = serve.call_args.args[:2]
+    assert served == model and settings.dflash and settings.dflash_n_draft == 0
+    options = glimmer.server_options(served, settings)
+    assert options[options.index("--dflash-draft") + 1] == str(model.with_name("dflash.ptn"))
+
+
+def test_discovered_variant_selects_the_model_and_fetches_its_draft(hub, dflash_catalog):
+    files(hub, "glimmer-dflash2/glimmer.ptn", "glimmer-dflash2/dflash2.ptn", "glimmer-dflash2/README.md")
+    assert main(["pull", "local", "--variant", "glimmer-dflash2"]) == 0
+    assert [item.args[1] for item in hub.fetch.call_args_list] == [
+        "glimmer-dflash2/glimmer.ptn",
+        "glimmer-dflash2/dflash2.ptn",
+    ]
+    assert download.default_model().path == hub.snapshot / "glimmer-dflash2/glimmer.ptn"
+
+
+def test_catalog_needs_a_model_besides_its_draft(hub, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "draft-only.yaml"
+    path.write_text("""
+local:
+  default_variant: draft
+  variants:
+    draft:
+      darwin-arm64: {repo_id: owner/ptn, revision: abc123, directory: d, files: [dflash.ptn]}
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    assert main(["pull", "local"]) == 1
+    assert "exactly one .pte or .ptn" in capsys.readouterr().err
+    hub.api.model_info.assert_not_called()
+
+
+def test_remove_deletes_the_draft_with_its_model(cached_export, capsys):
+    model, blob = cached_export.add("native/model.ptn", "model")
+    draft, draft_blob = cached_export.add("native/dflash.ptn", "draft")
+    other, _ = cached_export.add("solo/model.ptn", "other")
+    # Pull records the files it fetched; removal takes exactly those.
+    selection = download.PulledModel(path=model, dflash=True, files=["model.ptn", "dflash.ptn"])
+    cached_export.state.write_text(selection.model_dump_json())
+    assert main(["pull", "--remove"]) == 0
+    assert "Removed artifact: model.ptn" in capsys.readouterr().out
+    for path in (model, blob, draft, draft_blob):
+        assert not path.exists() and not path.is_symlink()
+    assert other.read_bytes() == b"other"
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_remove_without_a_file_list_keeps_a_separately_cached_draft(cached_export, legacy, capsys):
+    # A selection that names only its model removes a .pte's own sidecars, never a draft beside it.
+    model, blob = cached_export.add("export/model.pte", "model")
+    sidecar, sidecar_blob = cached_export.add("export/aoti_cuda_blob.ptd", "sidecar")
+    draft, draft_blob = cached_export.add("export/dflash.ptn", "draft")
+    cached_export.state.write_text(str(model) if legacy else download.PulledModel(path=model).model_dump_json())
+    assert main(["pull", "--remove"]) == 0
+    assert "Removed artifact: model.pte" in capsys.readouterr().out
+    for path in (model, blob, sidecar, sidecar_blob):
+        assert not path.exists() and not path.is_symlink()
+    assert draft.read_bytes() == draft_blob.read_bytes() == b"draft"
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_remove_without_a_file_list_keeps_the_pte_sidecars_beside_a_ptn(cached_export, legacy, capsys):
+    # A .ptn has no sidecars: removing one by its path alone leaves a .pte's files and a draft beside it.
+    model, blob = cached_export.add("export/glimmer.ptn", "model")
+    kept = [cached_export.add(f"export/{name}", name) for name in ("pos_embed.bin", "aoti_cuda_blob.ptd", "dflash.ptn")]
+    cached_export.state.write_text(str(model) if legacy else download.PulledModel(path=model).model_dump_json())
+    assert main(["pull", "--remove"]) == 0
+    assert "Removed artifact: glimmer.ptn" in capsys.readouterr().out
+    assert not model.exists() and not model.is_symlink() and not blob.exists()
+    for path, payload in kept:
+        assert path.read_bytes() == payload.read_bytes()
+
+
+def test_pull_records_exactly_the_files_it_fetched(hub, dflash_catalog):
+    # A variant without a file list discovers its files; the selection keeps only those fetched.
+    files(hub, *(f"glimmer-dflash2/{name}" for name in ("glimmer.ptn", "dflash.ptn", "dflash2.ptn")))
+    assert main(["pull", "local", "--variant", "glimmer-dflash2"]) == 0
+    assert download.default_model().files == ["glimmer.ptn", "dflash.ptn"]
+
+
+def test_serve_uses_the_draft_the_selection_fetched(hub, monkeypatch, tmp_path):
+    model = hub.snapshot / "export/glimmer.ptn"
+    model.parent.mkdir(parents=True)
+    for name in ("glimmer.ptn", "dflash.ptn", "dflash2.ptn"):
+        (model.parent / name).write_bytes(b"ptn")
+    hub.state.parent.mkdir(parents=True)
+    hub.state.write_text(download.PulledModel(path=model, dflash=True, files=["glimmer.ptn", "dflash2.ptn"]).model_dump_json())
+    monkeypatch.setattr(glimmer, "gpu_available", lambda: True)
+    monkeypatch.setattr(glimmer, "native_dflash_supported", lambda: True)
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    options = glimmer.server_options(*serve.call_args.args[:2])
+    assert options[options.index("--dflash-draft") + 1] == str(model.with_name("dflash2.ptn"))
+    # An explicit --dflash-draft still wins.
+    explicit = tmp_path / "other.ptn"
+    explicit.write_bytes(b"ptn")
+    assert main(["serve", "--dflash-draft", str(explicit)]) == 0
+    options = glimmer.server_options(*serve.call_args.args[:2])
+    assert options[options.index("--dflash-draft") + 1] == str(explicit)

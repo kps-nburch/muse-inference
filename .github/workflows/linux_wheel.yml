@@ -49,7 +49,7 @@ jobs:
       - name: Check local CUDA smoke model
         env:
           MUSE_INFERENCE_MODEL_PATH: ${{ inputs.model-path }}
-        run: python packaging/smoke_wheel.py --check-model-only --model "$MUSE_INFERENCE_MODEL_PATH"
+        run: python packaging/smoke_wheel.py --check-model-only --format pte --model "$MUSE_INFERENCE_MODEL_PATH"
       - name: Build CUDA 13.2 wheel
         run: |
           source .github/scripts/native-build-cache.sh
@@ -111,7 +111,7 @@ jobs:
         run: python -m pytest tests -q --junitxml=reports/pytest.xml
       - name: Smoke test the installed wheel with a live model
         if: matrix.python == '3.13'
-        run: python packaging/smoke_wheel.py --model "$MUSE_INFERENCE_MODEL_PATH"
+        run: python packaging/smoke_wheel.py --format pte --model "$MUSE_INFERENCE_MODEL_PATH"
         env:
           MUSE_INFERENCE_MODEL_PATH: ${{ inputs.model-path }}
       - name: Pull and serve the default CUDA image model with the installed wheel

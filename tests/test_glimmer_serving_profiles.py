@@ -104,7 +104,7 @@ def test_bundled_1_5_default(current):
 
 
 @pytest.mark.parametrize(
-    "effort,expected", [("low", 16), ("medium", 32), ("high", 256), ("xhigh", 512)]
+    "effort,expected", [("low", 8), ("medium", 32), ("high", 256), ("xhigh", 512)]
 )
 @pytest.mark.parametrize("nested", [False, True], ids=["openai", "openrouter"])
 def test_bundled_1_5_reasoning_controls(current, effort, expected, nested):

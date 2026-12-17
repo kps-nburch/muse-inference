@@ -1,3 +1,5 @@
+import hashlib
+
 import pytest
 from jinja2 import TemplateError
 from muse_inference.config import load_settings
@@ -17,7 +19,7 @@ def prompt(tokenizer, messages=None, **kwargs):
     )
 
 
-@pytest.mark.parametrize(("effort", "strength"), [(None, 512), ("low", 16), ("medium", 32), ("high", 256), ("xhigh", 512)])
+@pytest.mark.parametrize(("effort", "strength"), [(None, 512), ("low", 8), ("medium", 32), ("high", 256), ("xhigh", 512)])
 def test_reasoning_ladder(tokenizer, effort, strength):
     rendered = prompt(tokenizer, **({"reasoning_effort": effort} if effort else {}))
     assert f"Reasoning strength: {strength}." in rendered
@@ -76,3 +78,30 @@ def test_tool_call_and_result(tokenizer):
     ], tools=[{"type": "function", "function": {"name": "lookup", "description": "Look up a number"}}])
     assert '<atem:invoke name="lookup">\n<atem:parameter name="number">42</atem:parameter>' in rendered
     assert '<tool_output name="lookup">\nfound\n</tool_output>' in rendered
+
+
+# The Glimmer 1.5 serving template; change this pin only together with the template.
+TEMPLATE_SHA256 = "ea996e9c9830d740c1527fbd51a3dd88ef2633bbfce9a6e969b2d617af5f5be3"
+
+
+def test_template_is_the_pinned_serving_template():
+    template = resource_path("tokenizers/glimmer_1_5/chat_template.jinja").read_bytes()
+    assert hashlib.sha256(template).hexdigest() == TEMPLATE_SHA256
+
+
+def test_valid_recipients_are_sorted_by_code_point(tokenizer):
+    def namespace(name):
+        return {"type": "namespace", "name": name, "description": name,
+                "tools": [{"type": "function", "function": {"name": "run", "description": "Run"}}]}
+
+    rendered = prompt(tokenizer, tools=[
+        namespace("image_view"),
+        {"type": "function", "function": {"name": "lookup", "description": "Look up a number"}},
+        namespace("bash"),
+        namespace("Zeta"),
+        namespace("browser"),
+        namespace("bash"),
+    ])
+    # Code-point order puts an uppercase name before "[" and lowercase after it; each name appears once.
+    assert ('# Valid recipients: "self", "commentary", "Zeta.*", "[func_name] (e.g., lookup)", '
+            '"bash.*", "browser.*", "image_view.*", "user".') in rendered

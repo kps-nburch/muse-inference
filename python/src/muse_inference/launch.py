@@ -259,6 +259,18 @@ def launch_script(model: Path | None, settings: Settings, script: Path, args: li
     return _launch(model, settings, "script", str(script), origin, command, env)
 
 
+# The worker's per-generation DFlash acceptance line under --native-dflash-stats.
+DFLASH_STATS = b"speculative stats:"
+
+
+def _relay_dflash_stats(log) -> None:
+    """Show the stats a successful run's server logged: they are why --native-dflash-stats was given."""
+    log.seek(0)
+    for line in log:
+        if DFLASH_STATS in line:
+            print(line.decode(errors="replace").rstrip(), file=sys.stderr)
+
+
 def _launch(
     model: Path, settings: Settings, name: str, label: str, origin: str,
     command: list[str], env: dict[str, str],
@@ -284,6 +296,7 @@ def _launch(
             )
             listener.close()
             agent = None
+            relay = False
             old_int = signal.getsignal(signal.SIGINT)
             old_term = signal.signal(signal.SIGTERM, _terminate)
             try:
@@ -311,6 +324,7 @@ def _launch(
                         raise ValueError(f"Server exited while {label} was running.")
                     try:
                         result = agent.wait(timeout=0.25)
+                        relay = settings.native_dflash_stats
                         return result if result >= 0 else 128 - result
                     except subprocess.TimeoutExpired:
                         pass
@@ -328,6 +342,9 @@ def _launch(
                 finally:
                     signal.signal(signal.SIGINT, old_int)
                     signal.signal(signal.SIGTERM, old_term)
+                # The server's log is quiet unless it fails; after it stops, every stats line is in it.
+                if relay:
+                    _relay_dflash_stats(log)
 
 
 if __name__ == "__main__":
