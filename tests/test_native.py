@@ -1434,6 +1434,27 @@ def test_an_older_launcher_keeps_its_own_reply_limit(tmp_path, monkeypatch):
     assert "--default-max-tokens" not in glimmer.server_options(tmp_path / "glimmer.ptn", load_settings({}))
 
 
+def test_every_launch_passes_the_tested_image_patch_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(glimmer, "gpu_available", lambda: True)
+    native = tmp_path / "glimmer.ptn"
+    assert flag(glimmer.server_options(native, load_settings({})), "--max-vision-patches") == "4096"
+    # A .pte gets it too, and a text-only model as well: the launcher accepts it either way.
+    monkeypatch.setattr(glimmer, "installed_backend", lambda: None)
+    monkeypatch.setattr(glimmer.platform, "system", lambda: "Linux")
+    pte = tmp_path / "model.pte"
+    (tmp_path / "aoti_cuda_blob.ptd").write_bytes(b"ptd")
+    assert flag(glimmer.server_options(pte, load_settings({})), "--max-vision-patches") == "4096"
+
+
+def test_the_packaged_launcher_parses_the_image_patch_limit(tmp_path, monkeypatch):
+    if "--max-vision-patches" not in glimmer.launcher_help():
+        pytest.skip("The staged launcher has no --max-vision-patches")
+    monkeypatch.setattr(glimmer, "gpu_available", lambda: True)
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    assert parsed_by_the_launcher(glimmer.server_options(model, load_settings({}))).max_vision_patches == 4096
+
+
 def test_the_packaged_launcher_parses_the_default_reply_limit(tmp_path, monkeypatch):
     if "--default-max-tokens" not in glimmer.launcher_help():
         pytest.skip("The staged launcher predates --default-max-tokens")
