@@ -40,6 +40,11 @@ default_max_tokens = 16384
 concurrency = 4
 
 # Reusable prompt-prefix snapshots; 0 disables caching.
+# On a GPU, greedy output can vary with the cache's state at near-ties, for text and
+# image prompts alike; set 0 (--prefix-cache-entries 0) for bit-reproducible runs.
+# The bundled chat templates add the server's current date to the system prompt, and
+# --concurrency changes how prompts are chunked, so compare runs from the same day
+# with the same settings.
 prefix_cache_entries = 8
 
 # Capture the first prompt of each session ("initial") or every turn ("every").
