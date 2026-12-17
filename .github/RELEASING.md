@@ -255,6 +255,27 @@ PTD, and `provenance.json`. For the cell-layout export with 131072 shared KV
 cells, four live sessions, eight cached prefixes, and four capture slots leave
 8191 tokens per slot after reserving one padding cell.
 
+#### TorchAO checkpoints (8da4w and NVFP4)
+
+`--checkpoint` also takes a TorchAO PTQ checkpoint directory (`model.pt` and
+`params.json`, as ExecuTorch's `_quantize_ptq.py` writes it), which needs
+`torchao` in the export environment. The exporter tells its scheme apart as
+export_solo does:
+
+- 8da4w (INT4 weights, INT8 per-token activations) exports
+  `muse-glimmer-8da4w-128K-text-solo-cuda`, with BF16 KV.
+- NVFP4 exports `muse-glimmer-nvfp4-128K-text-solo-cuda`, with NVFP4 global-layer
+  KV (`--kv-cache-dtype nvfp4`; the sliding layers keep BF16) and MXFP8
+  activations for its attention projections (`--nvfp4-attn-act mxfp8`, the
+  default; `--nvfp4-attn-act bf16` runs them weight-only). It needs native FP4
+  and MXFP8 tensor cores: an SM120 GPU such as the RTX 5090. The exporter refuses
+  it on an RTX 4090 (SM89), since the pinned ExecuTorch has no NVFP4 kernels for
+  it. `provenance.json` records `kv_cache_dtype` and `nvfp4_attn_act`.
+
+```sh
+python packaging/export_cuda.py --checkpoint models/nvfp4
+```
+
 #### Helion kernels (RTX 5090 and RTX 4090)
 
 The exporter can compile Helion's kernels into a CUDA export. Helion is needed
@@ -262,14 +283,13 @@ at export only: its ahead-of-time C export compiles the kernels into the
 export's AOTInductor library, so the wheel and `serve` need no Helion.
 
 - `--helion-attention` adds `forward_others_helion` beside `forward_others`:
-  the prefill method with its attention on Helion's BF16-KV attention kernels.
-  Each attention call keeps `sdpa_varlen` for steps shorter than its layer's
+  the prefill method with its attention on Helion's attention kernels. Each
+  attention call keeps `sdpa_varlen` for steps shorter than its layer's
   threshold (on SM120, 192 rows for a sliding layer and 256 for a global one; on
   SM89, 257 and 513). The two methods share the weights.
 - `--helion-q4-gemm` runs the int4 x int8 (q4_zpf16_a8) prefill GEMMs on Helion's
-  kernels, in every method. Only a TorchAO 8da4w checkpoint has these linears:
-  pass its directory (`model.pt` and `params.json`) as `--checkpoint`; the GGUF
-  checkpoint refuses the option. On SM89 only the dynamic-M calls swap, up to a
+  kernels, in every method. Only a TorchAO 8da4w checkpoint has these linears;
+  the GGUF and NVFP4 checkpoints refuse the option. On SM89 only the dynamic-M calls swap, up to a
   per-weight M. It has no serve-time switch: to compare, export without it.
 - `--helion` turns on every swap the checkpoint has: attention, and for an 8da4w
   checkpoint the GEMMs too.
@@ -303,10 +323,13 @@ server starts the worker with `ET_CUDA_ENABLE_HELION_ATTENTION` set to 1 or 0
 `forward_others_helion` refuses other values). The setting matters only for such
 an export, served on a GPU of its architecture.
 
-KV format: these exports keep BF16 KV, and every layer's attention swaps. In an
-export with 4-bit (q4_gs32_zpf16) global-layer KV for several sequences, as in
-the multi-session configuration, those global layers stay on `sdpa_varlen` by
-design.
+KV format: with BF16 KV (the GGUF and 8da4w exports) every layer's attention
+swaps. An NVFP4 export's NVFP4 global-layer KV runs on Helion's NVFP4 mode in a
+program of several sequences, on SM120: the full model's counts are
+`helion_attention_swap: global_nvfp4_fused=13, sliding=39`, and the exporter
+fails an NVFP4 export whose global layers did not swap. In an export with 4-bit
+(q4_gs32_zpf16) global-layer KV for several sequences, as in the multi-session
+configuration, those global layers stay on `sdpa_varlen` by design.
 
 ```sh
 python packaging/export_cuda.py --checkpoint models/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf --helion
@@ -314,6 +337,8 @@ python packaging/export_cuda.py --checkpoint models/Muse-Glimmer-30B-KQuant-17GB
 # on an RTX 4090: dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-sm89
 python packaging/export_cuda.py --checkpoint models/8da4w --helion
 # dist/models/muse-glimmer-8da4w-128K-text-solo-cuda-helion-sm120 (or -sm89)
+python packaging/export_cuda.py --checkpoint models/nvfp4 --helion
+# RTX 5090 only: dist/models/muse-glimmer-nvfp4-128K-text-solo-cuda-helion-sm120
 muse-inference serve --model dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-sm120
 muse-inference serve --no-helion-attention --model dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-sm120
 ```
