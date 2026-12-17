@@ -17,6 +17,8 @@ glimmer_1_5:
 # Each backend selects its recommended variant for one platform.
 # Platform identifiers are <system>-<machine>, lowercase, from Python's platform module.
 # dflash and optional context set serving defaults after pull.
+# cuda_capability ("12.0", "8.9") marks a CUDA export with Helion kernels, which run only on GPUs of that
+# compute capability; pull warns on another GPU.
 # files lists the complete export relative to directory, enabling offline reuse.
 glimmer_1_0:
   serving:

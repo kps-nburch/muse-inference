@@ -15,7 +15,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import NamedTuple
 
-from ._pte import has_vision_encoder
+from ._pte import has_vision_encoder, helion_attention_capability
 from .catalog import DFLASH_DRAFTS
 from .config import Settings
 from .resources import installed_backend, installed_rocm_version, native_dir, resource_path
@@ -290,9 +290,54 @@ HELION_LINEAR_KERNELS_ENV = "ET_MLX_ENABLE_HELION_LINEAR_KERNELS"
 
 
 #: The CUDA worker runs an export's Helion attention prefill method
-#: (forward_others_helion) unless this is 0. Each app starts its worker with it
-#: set from its helion_attention setting.
+#: (forward_others_helion), on a GPU of the compute capability its kernels were
+#: compiled for, unless this is 0, false, off or no; it refuses values other than
+#: those and 1, true, on or yes. Each app starts its worker with it set from its
+#: helion_attention setting, to 1 or 0.
 CUDA_HELION_ATTENTION_ENV = "ET_CUDA_ENABLE_HELION_ATTENTION"
+#: The GPUs of the compute capabilities CUDA exports carry Helion kernels for.
+HELION_GPUS = {(12, 0): "RTX 5090 / 5080", (8, 9): "RTX 4090"}
+
+
+def cuda_capability() -> tuple[int, int] | None:
+    """The compute capability of this host's NVIDIA GPUs, from nvidia-smi; None when it cannot
+    tell, or the GPUs differ (the worker's GPU then depends on the visible-device order)."""
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    capabilities = {line.strip() for line in result.stdout.splitlines() if line.strip()}
+    if result.returncode or len(capabilities) != 1:
+        return None
+    match = re.fullmatch(r"(\d+)\.(\d+)", capabilities.pop())
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def describe_capability(capability: tuple[int, int]) -> str:
+    gpus = HELION_GPUS.get(capability)
+    return f"{capability[0]}.{capability[1]}" + (f" ({gpus})" if gpus else "")
+
+
+def helion_attention_mismatch(model: Path) -> str | None:
+    """Why the CUDA worker will run an export's default prefill method instead of its Helion
+    attention method: the kernels were compiled for another GPU architecture than this host's.
+    None when they match, or either is unknown."""
+    try:
+        with model.open("rb") as file:
+            exported = helion_attention_capability(file)
+    except (OSError, ValueError):
+        return None
+    if exported is None or (local := cuda_capability()) is None or exported == local[0] * 10 + local[1]:
+        return None
+    return (
+        f"{model.name} carries Helion attention kernels for compute capability "
+        f"{describe_capability(divmod(exported, 10))}, and this GPU's is {describe_capability(local)}: "
+        "it serves with its default attention. Export or pull the variant for this GPU's architecture "
+        "to run Helion's kernels."
+    )
 
 
 def worker_environment(settings: Settings) -> dict[str, str] | None:
@@ -596,6 +641,9 @@ def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_s
     if model.suffix == ".ptn" and not native_serving_supported():
         raise ValueError("This installation cannot serve .ptn models: its worker lacks ExecuTorch's native backend.")
     worker_env = worker_environment(settings)
+    if model.suffix == ".pte" and platform.system() == "Linux" and settings.helion_attention:
+        if mismatch := helion_attention_mismatch(model):
+            print(f"muse-inference: {mismatch}", file=sys.stderr)
     if model.suffix == ".ptn" and platform.system() == "Linux":
         worker_env = use_rocm_runtime(worker_env)
         settings = resolve_native_device(settings, worker_env)
