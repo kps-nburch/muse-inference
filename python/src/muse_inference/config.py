@@ -31,6 +31,7 @@ class Settings(BaseModel):
     dflash_n_draft: int = Field(ge=0)
     kv_storage: Literal["fp32", "q4_gs32_zpf16", "q4_1"] | None = None
     helion_attention: bool = False
+    helion_kernels: bool = True
     device_optimized_linears: bool = False
     native_device: Literal["auto", "gpu", "cpu"]
     native_dflash: bool = True
@@ -117,4 +118,9 @@ def load_settings(
     if config_path is not None:
         values.update(config_overrides(config_path))
     values.update({key: value for key, value in overrides.items() if value is not None})
+    if platform.system() == "Linux" and "helion_attention" in values:
+        raise ValueError(
+            "helion_attention is now Mac-only. On CUDA use [backends.cuda] helion_kernels "
+            "or serve --helion-kernels / --no-helion-kernels for all exported Helion kernels."
+        )
     return Settings.model_validate(values)

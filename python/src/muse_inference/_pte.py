@@ -144,12 +144,10 @@ def has_vision_encoder(file: BinaryIO) -> bool:
     return _Program(file).has_vision_encoder()
 
 
-#: The constant method of a CUDA export with Helion attention kernels: the compute
-#: capability (major * 10 + minor) they were compiled for, the only one the worker runs them on.
+#: ExecuTorch's historical attention tag covers all kernels in the CUDA Helion method.
 HELION_ATTENTION_CAPABILITY_METHOD = "get_helion_attention_capability"
 
 
 def helion_attention_capability(file: BinaryIO) -> int | None:
-    """The compute capability an export's Helion attention kernels were compiled for, as
-    major * 10 + minor; None for an export without them."""
+    """Target capability (major * 10 + minor) for Helion kernels, or None if untagged."""
     return _Program(file).int_constant(HELION_ATTENTION_CAPABILITY_METHOD)

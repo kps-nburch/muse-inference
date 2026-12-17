@@ -97,11 +97,14 @@ Helion is needed only to export. In a source checkout set up for CUDA exports, o
 
 ```sh
 uv pip install 'helion[cute]==1.6.4'
-python packaging/export_cuda.py --checkpoint models/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf --helion
+python packaging/export_cuda.py --checkpoint models/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf --helion-attention
+# Use -sm89 instead of -sm120 on an RTX 4090.
 muse-inference serve --model dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-sm120
 ```
 
-An export runs Helion's kernels on GPUs of its export GPU's architecture only, and its default kernels elsewhere. The 8da4w export is one fat `.pte` for both GPUs, merged (`--merge`) from a half exported on each; a GGUF export's name ends in `-helion-sm120` (RTX 5090) or `-helion-sm89` (RTX 4090). `serve --no-helion-attention` keeps the default attention. See [Helion kernels](.github/RELEASING.md#helion-kernels-rtx-5090-and-rtx-4090) for the options and requirements.
+`--helion-attention` exports attention only. For 8da4w, pass **both** `--helion-attention --helion-q4-gemm` to include int4 × int8 GEMMs. Export one half on each GPU and use `--merge` to make one `.pte`: it runs the Helion kernels on the RTX 4090 and the default kernels on the RTX 5090. NVFP4 is a separate RTX 5090 export; GGUF exports are per architecture. Neither supports the GEMM option.
+
+On CUDA, `serve --no-helion-kernels` disables all exported Helion kernels. They are on by default for matching GPUs. See [Helion kernels](.github/RELEASING.md#helion-kernels-rtx-5090-and-rtx-4090) for the commands and requirements.
 
 </details>
 

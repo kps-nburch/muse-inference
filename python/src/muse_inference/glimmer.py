@@ -289,11 +289,8 @@ HELION_CACHE_KERNELS_ENV = "ET_MLX_ENABLE_HELION_CACHE_KERNELS"
 HELION_LINEAR_KERNELS_ENV = "ET_MLX_ENABLE_HELION_LINEAR_KERNELS"
 
 
-#: The CUDA worker runs an export's Helion attention prefill method
-#: (forward_others_helion), on a GPU of the compute capability its kernels were
-#: compiled for, unless this is 0, false, off or no; it refuses values other than
-#: those and 1, true, on or yes. Each app starts its worker with it set from its
-#: helion_attention setting, to 1 or 0.
+#: ExecuTorch's historical name selects the entire CUDA prefill method, including
+#: any Helion GEMMs. Keep the worker ABI independent of the public setting name.
 CUDA_HELION_ATTENTION_ENV = "ET_CUDA_ENABLE_HELION_ATTENTION"
 #: The GPUs of the compute capabilities CUDA exports carry Helion kernels for.
 HELION_GPUS = {(12, 0): "RTX 5090 / 5080", (8, 9): "RTX 4090"}
@@ -321,10 +318,10 @@ def describe_capability(capability: tuple[int, int]) -> str:
     return f"{capability[0]}.{capability[1]}" + (f" ({gpus})" if gpus else "")
 
 
-def helion_attention_mismatch(model: Path) -> str | None:
-    """Why the CUDA worker will run an export's default prefill method instead of its Helion
-    attention method: the kernels were compiled for another GPU architecture than this host's.
-    None when they match, or either is unknown."""
+def helion_kernel_mismatch(model: Path, settings: Settings) -> str | None:
+    """Explain a CUDA architecture fallback only when Helion kernels were enabled."""
+    if model.suffix != ".pte" or platform.system() != "Linux" or not settings.helion_kernels:
+        return None
     try:
         with model.open("rb") as file:
             exported = helion_attention_capability(file)
@@ -333,18 +330,16 @@ def helion_attention_mismatch(model: Path) -> str | None:
     if exported is None or (local := cuda_capability()) is None or exported == local[0] * 10 + local[1]:
         return None
     return (
-        f"{model.name} carries Helion attention kernels for compute capability "
+        f"{model.name} carries Helion kernels for compute capability "
         f"{describe_capability(divmod(exported, 10))}, and this GPU's is {describe_capability(local)}: "
         "it serves with its default kernels on this GPU."
     )
 
 
 def worker_environment(settings: Settings) -> dict[str, str] | None:
-    """The environment an app starts its worker with: this process's, with the
-    Helion attention and device-optimized linear settings on a Mac and the Helion
-    attention setting on Linux. None (elsewhere) inherits it unchanged."""
+    """Set one CUDA method switch or independent Mac attention and linear switches per worker."""
     if platform.system() == "Linux":
-        return {**os.environ, CUDA_HELION_ATTENTION_ENV: "1" if settings.helion_attention else "0"}
+        return {**os.environ, CUDA_HELION_ATTENTION_ENV: "1" if settings.helion_kernels else "0"}
     if platform.system() != "Darwin":
         return None
     return {
@@ -640,9 +635,8 @@ def build_app(model: Path, settings: Settings, *, api_dialect: str, evict_idle_s
     if model.suffix == ".ptn" and not native_serving_supported():
         raise ValueError("This installation cannot serve .ptn models: its worker lacks ExecuTorch's native backend.")
     worker_env = worker_environment(settings)
-    if model.suffix == ".pte" and platform.system() == "Linux" and settings.helion_attention:
-        if mismatch := helion_attention_mismatch(model):
-            print(f"muse-inference: {mismatch}", file=sys.stderr)
+    if mismatch := helion_kernel_mismatch(model, settings):
+        print(f"muse-inference: {mismatch}", file=sys.stderr)
     if model.suffix == ".ptn" and platform.system() == "Linux":
         worker_env = use_rocm_runtime(worker_env)
         settings = resolve_native_device(settings, worker_env)

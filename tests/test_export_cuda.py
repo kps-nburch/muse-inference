@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -21,14 +23,11 @@ NVFP4_VARIANT = EXPORT["VARIANTS"]["nvfp4"]
     ("checkpoint", "options", "expected"),
     [
         ("gguf", {}, ()),
-        ("gguf", {"helion": True}, ("attention",)),  # the GGUF checkpoint has no int4 x int8 linears
         ("gguf", {"attention": True}, ("attention",)),
-        ("8da4w", {"helion": True}, ("attention", "q4_gemm")),
+        ("8da4w", {}, ()),
         ("8da4w", {"attention": True}, ("attention",)),
-        # the GEMMs swap in forward_others_helion, which the attention swap exports
-        ("8da4w", {"q4_gemm": True}, ("attention", "q4_gemm")),
         ("8da4w", {"q4_gemm": True, "attention": True}, ("attention", "q4_gemm")),
-        ("nvfp4", {"helion": True}, ("attention",)),
+        ("nvfp4", {}, ()),
         ("nvfp4", {"attention": True}, ("attention",)),
     ],
 )
@@ -38,7 +37,7 @@ def test_helion_options_select_the_checkpoints_swaps(checkpoint, options, expect
 
 @pytest.mark.parametrize(("checkpoint", "name"), [("gguf", "GGUF"), ("nvfp4", "NVFP4")])
 def test_the_q4_gemm_swap_needs_an_8da4w_checkpoint(checkpoint, name):
-    with pytest.raises(ValueError, match=f"TorchAO 8da4w checkpoint; the {name} checkpoint has none"):
+    with pytest.raises(ValueError, match=f"TorchAO 8da4w checkpoint, not {name}"):
         EXPORT["requested_swaps"](checkpoint, q4_gemm=True)
 
 
@@ -71,7 +70,7 @@ def test_variant_names_the_checkpoint_and_the_helion_architecture(checkpoint, sw
     ],
 )
 def test_the_swaps_an_exports_log_must_count(checkpoint, architecture, expected):
-    swaps = EXPORT["requested_swaps"](checkpoint, helion=True)
+    swaps = EXPORT["requested_swaps"](checkpoint, attention=True, q4_gemm=checkpoint == "8da4w")
     assert EXPORT["expected_swaps"](checkpoint, swaps, architecture) == expected
 
 
@@ -133,10 +132,101 @@ def test_the_merge_takes_the_rtx_4090_half_first_and_one_ptd_when_they_match(tmp
     assert str(tmp_path / "a/aoti_cuda_blob.ptd") in command
 
 
-def test_the_q4_gemm_swap_is_passed_to_export_solo_not_set_in_the_environment():
-    source = (ROOT / "packaging/export_cuda.py").read_text()
-    assert "--helion-q4-gemm" in source and "--helion-capability" in source
-    assert "EXECUTORCH_CUDA_HELION_Q4_ZPF16_A8_KERNEL_MODE" not in source
+def export_fixture(tmp_path, monkeypatch, scheme):
+    """Run the CLI and its actual scheme probe, without CUDA, an SDK build or a real checkpoint."""
+    env = EXPORT["main"].__globals__
+    monkeypatch.setitem(env, "ROOT", tmp_path)
+    source = tmp_path / "et"
+    fake_executorch(source / "src", nvfp4=scheme == "nvfp4")
+    (source / "torch_pin.py").write_text('TORCH_VERSION = "2.15.0"\n')
+    (tmp_path / "packaging").mkdir()
+    (tmp_path / "packaging/source.py").write_text(
+        f"from pathlib import Path\ndef source_checkout(): return Path({str(source)!r})\n"
+        "def source_metadata(): return {'repository': 'test', 'revision': 'abc'}\n"
+    )
+    if scheme == "gguf":
+        checkpoint = tmp_path / "model.gguf"
+        checkpoint.touch()
+    else:
+        checkpoint = tmp_path / "checkpoint"
+        checkpoint.mkdir()
+        for name in EXPORT["TORCHAO_FILES"]:
+            (checkpoint / name).touch()
+    return ["--checkpoint", str(checkpoint), "--output-dir", str(tmp_path / "out")]
+
+
+@pytest.mark.parametrize(("scheme", "attention", "reason"), [
+    ("8da4w", False, "requires --helion-attention"),
+    ("nvfp4", False, "requires a TorchAO 8da4w checkpoint, not NVFP4"),
+    ("nvfp4", True, "requires a TorchAO 8da4w checkpoint, not NVFP4"),
+    ("gguf", False, "requires a TorchAO 8da4w checkpoint, not GGUF"),
+    ("gguf", True, "requires a TorchAO 8da4w checkpoint, not GGUF"),
+])
+def test_invalid_gemm_requests_do_not_launch_or_create_artifacts(tmp_path, monkeypatch, capsys, scheme, attention, reason):
+    args = export_fixture(tmp_path, monkeypatch, scheme)
+    if attention:
+        args.append("--helion-attention")
+    for name in ("prepare_sdk", "helion_provenance", "run_export"):
+        monkeypatch.setitem(EXPORT["main"].__globals__, name, Mock(side_effect=AssertionError(name)))
+    with pytest.raises(SystemExit) as error:
+        EXPORT["main"]([*args, "--helion-q4-gemm"])
+    assert error.value.code == 2 and reason in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(("scheme", "flags", "capability"), [
+    ("8da4w", [], (8, 9)),
+    ("8da4w", ["--helion-attention"], (8, 9)),
+    ("8da4w", ["--helion-attention", "--helion-q4-gemm"], (8, 9)),
+    ("8da4w", ["--helion-attention", "--helion-q4-gemm"], (12, 0)),
+    ("nvfp4", ["--helion-attention"], (12, 0)),
+    ("gguf", ["--helion-attention"], (8, 9)),
+])
+def test_export_forwards_only_explicit_swaps(tmp_path, monkeypatch, scheme, flags, capability):
+    args = export_fixture(tmp_path, monkeypatch, scheme)
+    env = EXPORT["main"].__globals__
+    cuda = SimpleNamespace(is_available=lambda: True, get_device_capability=lambda: capability)
+    torch = SimpleNamespace(cuda=cuda, __version__="2.15.0+cu132", version=SimpleNamespace(cuda="13.2"))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(env["platform"], "system", lambda: "Linux")
+    monkeypatch.setitem(env, "prepare_sdk", Mock())
+    monkeypatch.setitem(env, "helion_provenance", Mock(return_value={}))
+    if scheme == "gguf":
+        monkeypatch.setitem(env, "SOURCE_BYTES", 0)
+        monkeypatch.setitem(env, "SOURCE_SHA256", EXPORT["file_info"](Path(args[1]))["sha256"])
+    launch = Mock(side_effect=subprocess.CalledProcessError(1, "stop at exporter boundary"))
+    monkeypatch.setitem(env, "run_export", launch)
+    with pytest.raises(subprocess.CalledProcessError):
+        EXPORT["main"]([*args, *flags])
+    command = launch.call_args.args[0]
+    assert [arg for arg in command if arg in ("--helion-attention", "--helion-q4-gemm")] == flags
+    assert "--helion" not in command
+    if scheme == "8da4w" and flags:
+        assert command[command.index("--helion-capability") + 1] == "8.9"
+    else:
+        assert "--helion-capability" not in command
+
+
+@pytest.mark.parametrize("flag", ["--helion", "--helion-a", "--helion-q4"])
+def test_export_rejects_shorthand_and_abbreviations(flag, capsys):
+    with pytest.raises(SystemExit) as error:
+        EXPORT["main"](["--checkpoint", "model.gguf", flag])
+    assert error.value.code == 2 and f"unrecognized arguments: {flag}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags", [["--helion-attention"], ["--helion-q4-gemm"],
+                                    ["--helion-attention", "--helion-q4-gemm"], ["--forward-sizes", "1,4"]])
+def test_merge_rejects_export_flags(flags, capsys):
+    with pytest.raises(SystemExit) as error:
+        EXPORT["main"](["--merge", "a", "b", *flags])
+    assert error.value.code == 2 and "--merge cannot be used" in capsys.readouterr().err
+
+
+def test_merge_accepts_only_halves_and_output(monkeypatch):
+    merge = Mock()
+    monkeypatch.setitem(EXPORT["main"].__globals__, "merge", merge)
+    EXPORT["main"](["--merge", "a", "b", "--output-dir", "fat"])
+    merge.assert_called_once_with([Path("a"), Path("b")], Path("fat"))
 
 
 @pytest.mark.parametrize("capability", [(12, 0), (12, 1)])
@@ -325,7 +415,7 @@ def test_helion_options_are_validated_before_the_export(tmp_path):
     run = [sys.executable, str(ROOT / "packaging/export_cuda.py"), "--checkpoint", str(gguf)]
     result = subprocess.run([*run, "--helion-q4-gemm"], capture_output=True, text=True)
     assert result.returncode == 2 and "TorchAO 8da4w checkpoint" in result.stderr
-    result = subprocess.run([*run, "--helion", "--kv-layout", "cell"], capture_output=True, text=True)
+    result = subprocess.run([*run, "--helion-attention", "--kv-layout", "cell"], capture_output=True, text=True)
     assert result.returncode == 2 and "--kv-layout sequence" in result.stderr
     result = subprocess.run([*run, "--nvfp4-attn-act", "bf16"], capture_output=True, text=True)
     assert result.returncode == 2 and "NVFP4 checkpoints" in result.stderr

@@ -1,4 +1,4 @@
-"""The helion_attention setting reaches the CUDA worker, which runs an export's Helion attention prefill method."""
+"""One helion_kernels switch controls the CUDA worker's entire Helion prefill method."""
 
 import io
 import os
@@ -16,7 +16,7 @@ from muse_inference.config import load_settings
     ("system", "overrides", "inherited", "expected"),
     [
         ("Linux", {}, None, "1"),  # on by default
-        ("Linux", {"helion_attention": False}, None, "0"),
+        ("Linux", {"helion_kernels": False}, None, "0"),
         ("Linux", {}, "0", "1"),  # the setting decides, not the inherited environment
         ("Darwin", {}, None, None),  # the Mac worker has no CUDA method to pick
     ],
@@ -47,9 +47,70 @@ def test_the_worker_gets_a_value_it_takes(monkeypatch, enabled, inherited):
         monkeypatch.delenv(glimmer.CUDA_HELION_ATTENTION_ENV, raising=False)
     else:
         monkeypatch.setenv(glimmer.CUDA_HELION_ATTENTION_ENV, inherited)
-    env = glimmer.worker_environment(load_settings({"helion_attention": enabled}))
+    env = glimmer.worker_environment(load_settings({"helion_kernels": enabled}))
     assert env[glimmer.CUDA_HELION_ATTENTION_ENV] in WORKER_VALUES
     assert env[glimmer.CUDA_HELION_ATTENTION_ENV] == ("1" if enabled else "0")
+
+
+@pytest.mark.parametrize(("config", "flag", "expected"), [
+    (None, None, True),
+    (False, None, False),
+    (True, "--no-helion-kernels", False),
+    (False, "--helion-kernels", True),
+])
+def test_serve_cuda_kernel_precedence(tmp_path, monkeypatch, config, flag, expected):
+    from muse_inference import cli, runtime
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    model = tmp_path / "model.pte"
+    model.touch()
+    model.with_name("aoti_cuda_blob.ptd").touch()
+    args = ["serve", "--model", str(model)]
+    if config is not None:
+        path = tmp_path / "serve.toml"
+        path.write_text(f"[backends.metal]\nhelion_attention = false\n[backends.cuda]\nhelion_kernels = {str(config).lower()}\n")
+        args += ["--config", str(path)]
+    if flag:
+        args.append(flag)
+    workers = []
+    monkeypatch.setattr(runtime, "serve", lambda model, settings: workers.append(glimmer.worker_environment(settings)))
+    assert cli.main(args) == 0
+    assert workers[0]["ET_CUDA_ENABLE_HELION_ATTENTION"] == ("1" if expected else "0")
+
+
+def test_cuda_config_overrides_model_defaults(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    defaults = {"helion_kernels": False}
+    assert not load_settings({}, model_defaults=defaults).helion_kernels
+    config = tmp_path / "serve.toml"
+    config.write_text("helion_kernels = false\n[backends.cuda]\nhelion_kernels = true\n")
+    assert load_settings({}, config, model_defaults=defaults).helion_kernels
+
+
+@pytest.mark.parametrize("legacy", ["--no-helion-attention", "--helion-attention", "helion_attention = false",
+                                    "[backends.cuda]\nhelion_attention = false"])
+def test_legacy_cuda_setting_requires_migration(tmp_path, monkeypatch, capsys, legacy):
+    from muse_inference import cli
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    if legacy.startswith("--"):
+        args = [legacy]
+    else:
+        path = tmp_path / "serve.toml"
+        path.write_text(legacy)
+        args = ["--config", str(path)]
+    assert cli.main(["serve", *args]) == 1
+    message = capsys.readouterr().err
+    assert "helion_attention is now Mac-only" in message
+    assert "[backends.cuda] helion_kernels" in message and "--no-helion-kernels" in message
+
+
+def test_disabled_kernels_do_not_probe_or_warn(tmp_path, monkeypatch, helion_pte):
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(glimmer, "cuda_capability", lambda: pytest.fail("unnecessary GPU probe"))
+    model = tmp_path / "model.pte"
+    model.write_bytes(helion_pte)
+    assert glimmer.helion_kernel_mismatch(model, load_settings({"helion_kernels": False})) is None
 
 
 def sm89(pte: bytes) -> bytes:
@@ -88,10 +149,12 @@ def test_serving_on_another_gpu_architecture_is_explained(
 ):
     model = tmp_path / "model.pte"
     model.write_bytes({"sm120": helion_pte, "sm89": sm89(helion_pte), "none": text_pte}[pte])
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(glimmer, "cuda_capability", lambda: local)
-    message = glimmer.helion_attention_mismatch(model)
+    message = glimmer.helion_kernel_mismatch(model, load_settings({}))
     assert (message is not None) is warned
     if warned:
+        assert "carries Helion kernels" in message
         exported = "12.0 (RTX 5090 / 5080)" if pte == "sm120" else "8.9 (RTX 4090)"
         assert f"compute capability {exported}, and this GPU's is {local[0]}.{local[1]}" in message
         assert "default kernels on this GPU" in message

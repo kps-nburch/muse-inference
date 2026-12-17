@@ -242,6 +242,9 @@ def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_pat
         (["--kv-storage", "q4_gs32_zpf16"], None),
         (["--no-helion-attention"], None),
         (["--helion-attention"], None),
+        (["--no-helion-kernels"], None),
+        (["--helion-kernels"], None),
+        ([], "[backends.cuda]\nhelion_kernels = false\n"),
         (["--no-device-optimized-linears"], None),
         (["--native-device", "cpu"], None),
         (["--native-dflash-on-cpu"], None),
@@ -251,7 +254,7 @@ def test_tokenizer_override_with_selected_model_starts_own_script_server(tmp_pat
         (["--native-cpu-threads", "16"], None),
         (["--native-kv-storage", "q4_1"], None),
         ([], 'kv_storage = "q4_gs32_zpf16"\n'),
-        ([], "[backends.metal]\nhelion_attention = false\n[backends.cuda]\nhelion_attention = false\n"),
+        ([], "[backends.metal]\nhelion_attention = false\n[backends.cuda]\nhelion_kernels = false\n"),
     ],
 )
 def test_requested_serving_settings_start_own_script_server(tmp_path, monkeypatch, flags, config):
@@ -259,6 +262,11 @@ def test_requested_serving_settings_start_own_script_server(tmp_path, monkeypatc
     # draft, so a script asking for any of them must not reuse one that may run with another.
     from muse_inference import download, launch
 
+    if any(flag.endswith("helion-attention") for flag in flags):
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        monkeypatch.setattr(platform, "mac_ver", lambda: ("26.2", (), "arm64"))
+    elif any(flag.endswith("helion-kernels") for flag in flags) or (config and "helion_kernels" in config):
+        monkeypatch.setattr(platform, "system", lambda: "Linux")
     model = tmp_path / "selected.pte"
     model.touch()
     script = tmp_path / "run.py"

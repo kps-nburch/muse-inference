@@ -11,7 +11,7 @@ from .resources import resource_path
 CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
 #: Settings a running server does not advertise: script mode reuses one only when none is set.
 UNADVERTISED_SETTINGS = frozenset({
-    "tokenizer", "kv_storage", "helion_attention", "device_optimized_linears", "native_device",
+    "tokenizer", "kv_storage", "helion_kernels", "helion_attention", "device_optimized_linears", "native_device",
     "native_dflash_on_cpu", "dflash_draft", "native_dflash_stats", "native_dflash_max_verify_rows",
     "native_cpu_threads", "native_kv_storage",
 })
@@ -85,7 +85,7 @@ Run muse-inference pull --help or muse-inference serve --help for options.""",
     cpu_dflash = Settings.model_fields["native_dflash_on_cpu"].default
     cpu_dflash_mode = "on" if cpu_dflash is True else "off" if cpu_dflash is False else "unavailable"
     command = commands.add_parser(
-        "serve", help="Start the local server",
+        "serve", help="Start the local server", allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Serve the selected model, or a local model supplied with --model.\n"
         "Scripts can reuse a running muse-inference server when neither the model nor the tokenizer is explicitly selected. A server started for a script\n"
@@ -138,9 +138,13 @@ by the client on each request.""",
         help="KV storage of the full-attention layers; q4_gs32_zpf16 keeps them in 4 bits (default: the worker's, unquantized on Mac)",
     )
     command.add_argument(
+        "--helion-kernels", action=argparse.BooleanOptionalAction, default=None,
+        help="CUDA: run all exported Helion prefill kernels (attention and any int4 x int8 GEMMs) "
+        f"on a matching GPU (default: {default_value('helion_kernels')})",
+    )
+    command.add_argument(
         "--helion-attention", action=argparse.BooleanOptionalAction, default=None,
-        help="Run Helion attention kernels: on a Mac the built-in ones for Apple M-series chips, on CUDA "
-        f"an export's Helion prefill method where it has one (default: {default_value('helion_attention')})",
+        help="Mac only: run the built-in Helion attention kernels for Apple M-series chips (on by default)",
     )
     command.add_argument(
         "--device-optimized-linears", action=argparse.BooleanOptionalAction, default=None,

@@ -27,7 +27,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "build>=1.2,<2", "setuptools>=77", "wheel>=0.45", "ruff>=0.9"]
-# packaging/export_cuda.py --helion: Helion compiles its kernels into the export, so serving needs none.
+# packaging/export_cuda.py --helion-attention: Helion is only required at export time.
 helion-export = ["helion[cute]==1.6.4"]
 
 [project.scripts]

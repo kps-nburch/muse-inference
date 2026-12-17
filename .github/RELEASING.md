@@ -282,19 +282,17 @@ The exporter can compile Helion's kernels into a CUDA export. Helion is needed
 at export only: its ahead-of-time C export compiles the kernels into the
 export's AOTInductor library, so the wheel and `serve` need no Helion.
 
-- `--helion-attention` adds `forward_others_helion` beside `forward_others`:
+- With neither flag the exporter keeps the original kernels and output name.
+- `--helion-attention` alone adds `forward_others_helion` beside `forward_others`:
   the prefill method with its attention on Helion's attention kernels. Each
   attention call keeps `sdpa_varlen` for steps shorter than its layer's
   threshold (on SM120, 192 rows for a sliding layer and 256 for a global one; on
   SM89, 257 and 513). The two methods share the weights.
-- `--helion-q4-gemm` runs the int4 x int8 (q4_zpf16_a8) prefill GEMMs of
-  `forward_others_helion` on Helion's kernels, and implies `--helion-attention`;
-  `forward_others` keeps the default kernels, so the run-time switch and
-  capability check below cover both swaps. Only a TorchAO 8da4w checkpoint has
-  these linears; the GGUF and NVFP4 checkpoints refuse the option. On SM89 only
-  the dynamic-M calls swap, from 65 rows up to a per-weight M.
-- `--helion` turns on every swap the checkpoint has: attention, and for an 8da4w
-  checkpoint the GEMMs too.
+- `--helion-attention --helion-q4-gemm` also swaps the int4 x int8 prefill GEMMs
+  in `forward_others_helion` for a TorchAO 8da4w checkpoint. There is no GEMM-only
+  export. GGUF and NVFP4 reject `--helion-q4-gemm` with or without attention.
+  On SM89 only dynamic-M GEMMs up to a per-weight row limit swap. Static methods
+  and `forward_others` keep the default kernels.
 
 Requirements: an SM120 (compute capability 12.0: RTX 5090 or 5080) or SM89 (8.9:
 RTX 4090) export GPU, and `pip install 'helion[cute]==1.6.4'` (the
@@ -305,17 +303,16 @@ cannot serve fails rather than falling back. The exporter also reads the
 `helion_attention_swap:` and `helion_q4_zpf16_a8_swap:` count lines of the
 export log and fails if a requested swap swapped no call.
 
-The kernels are compiled for the export GPU. The program records that compute
-capability (`get_helion_attention_capability`), and the worker runs
-`forward_others_helion` only on a GPU of that capability, `forward_others` on any
-other. So:
+The worker selects `forward_others_helion` only on a GPU matching the target
+capability recorded in the program. Otherwise it uses `forward_others`.
 
-- The 8da4w export is one fat `.pte` for the RTX 4090 and the RTX 5090,
-  `muse-glimmer-8da4w-128K-text-solo-cuda`, with each GPU's CUDA libraries.
-  Export the checkpoint with `--helion` on an RTX 5090 and on an RTX 4090: each
-  is a half (`...-half-sm120`, `...-half-sm89`), both with `--helion-capability
-  8.9`, so `forward_others_helion` takes Helion's attention and GEMM kernels on the
-  4090 and compiles the default kernels on the 5090, and the two programs match
+- For one fat 8da4w `.pte` for the RTX 4090 and the RTX 5090,
+  `muse-glimmer-8da4w-128K-text-solo-cuda`, run the same export on both GPUs.
+  Pass `--helion-attention --helion-q4-gemm` on both for attention and GEMMs,
+  or `--helion-attention` on both for attention only. Both halves
+  (`...-half-sm120`, `...-half-sm89`) target compute capability 8.9.
+  `forward_others_helion` uses the selected Helion kernels on the 4090 and
+  compiles the default kernels on the 5090, so the two programs match
   outside their CUDA libraries. Then `--merge` the two halves (ExecuTorch's
   `backends/cuda/merge_ptes.py`). The fat `.pte` runs `forward_others_helion` on an
   RTX 4090 and `forward_others` on an RTX 5090, each from its own library, with no
@@ -336,15 +333,19 @@ other. So:
 capability its Helion kernels run on: `pull` and `serve` note when the local GPU
 differs and will run the default kernels.
 
-At run time the `helion_attention` setting (`[backends.cuda] helion_attention`,
-`true` by default, or `serve --no-helion-attention`) picks the prefill method: the
-server starts the worker with `ET_CUDA_ENABLE_HELION_ATTENTION` set to 1 or 0
-(the worker takes 0/false/off/no and 1/true/on/yes in any case; an export with
-`forward_others_helion` refuses other values). The setting matters only for such
-an export, served on a GPU of its architecture.
+On CUDA, `helion_kernels = true` in `[backends.cuda]` enables **all** exported
+Helion kernels by default on a matching GPU. `serve --no-helion-kernels` selects
+`forward_others` for both attention and GEMMs. `serve --helion-kernels` enables
+what the export contains; it cannot add kernels to a plain export. CLI flags
+override `--config`, then model defaults, then the packaged defaults.
 
-KV format: with BF16 KV (the GGUF and 8da4w exports) every layer's attention
-swaps on SM120. On SM89 a global layer takes Helion's kernels from 513 rows, so
+For older CUDA configs, rename `helion_attention` to `helion_kernels`, keeping
+its value. The old flag and key are rejected on Linux. On Mac, `helion_attention`
+and `device_optimized_linears` remain separate `[backends.metal]` controls.
+
+KV format: with BF16 KV, GGUF attention swaps on every layer on SM120;
+8da4w uses the default kernels there. On SM89 a global layer takes Helion's
+kernels from 513 rows, so
 the exporter's 512-token steps keep `sdpa_varlen` there: its counts are
 `sliding=39` only. An NVFP4 export's NVFP4 global-layer KV runs on Helion's NVFP4 mode in a
 program of several sequences, on SM120: the full model's counts are
@@ -354,19 +355,18 @@ fails an NVFP4 export whose global layers did not swap. In an export with 4-bit
 configuration, those global layers stay on `sdpa_varlen` by design.
 
 ```sh
-python packaging/export_cuda.py --checkpoint models/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf --helion
-# on an RTX 5090: dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-sm120
-# on an RTX 4090: dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-sm89
-python packaging/export_cuda.py --checkpoint models/8da4w --helion
-# on an RTX 5090: dist/models/muse-glimmer-8da4w-128K-text-solo-cuda-half-sm120
-# on an RTX 4090: dist/models/muse-glimmer-8da4w-128K-text-solo-cuda-half-sm89
+# GGUF: export once per architecture.
+python packaging/export_cuda.py --checkpoint models/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf --helion-attention
+# 8da4w: run this command on the 5090 and the 4090 with identical weights.
+python packaging/export_cuda.py --checkpoint models/8da4w --helion-attention --helion-q4-gemm
+# Collect the two output directories on one host. Only --output-dir may accompany --merge.
 python packaging/export_cuda.py --merge dist/models/muse-glimmer-8da4w-128K-text-solo-cuda-half-sm120 \
     dist/models/muse-glimmer-8da4w-128K-text-solo-cuda-half-sm89
-# dist/models/muse-glimmer-8da4w-128K-text-solo-cuda (one fat .pte for both GPUs)
-python packaging/export_cuda.py --checkpoint models/nvfp4 --helion
-# RTX 5090 only: dist/models/muse-glimmer-nvfp4-128K-text-solo-cuda-helion-sm120
-muse-inference serve --model dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-sm120
-muse-inference serve --no-helion-attention --model dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-sm120
+# NVFP4: separate export on the 5090.
+python packaging/export_cuda.py --checkpoint models/nvfp4 --helion-attention
+# Serve the merged model with or without the exported kernels.
+muse-inference serve --helion-kernels --model dist/models/muse-glimmer-8da4w-128K-text-solo-cuda
+muse-inference serve --no-helion-kernels --model dist/models/muse-glimmer-8da4w-128K-text-solo-cuda
 ```
 
 ### Offline manylinux builder

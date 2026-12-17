@@ -1,11 +1,9 @@
 """Export the 128K text-only solo model with the package's ExecuTorch revision.
 
-The checkpoint is the pinned 17G GGUF, or a TorchAO PTQ checkpoint directory:
-8da4w, or NVFP4 (exported with NVFP4 KV, on an SM120 GPU). On an SM120 or SM89
-GPU the export can carry Helion kernels (--helion and the --helion-* options): a
-GGUF export as its own variant per GPU architecture, an NVFP4 export on the RTX
-5090; an 8da4w export as one half of a fat .pte, which --merge assembles from an
-RTX 5090 half and an RTX 4090 half.
+The checkpoint is the pinned 17G GGUF or a TorchAO PTQ checkpoint directory.
+Use --helion-attention for attention alone. For 8da4w, add --helion-q4-gemm
+for int4 x int8 GEMMs. Export one 8da4w half on each GPU and combine them with
+--merge. GGUF variants are per architecture; NVFP4 requires an SM120 GPU.
 """
 
 from __future__ import annotations
@@ -89,35 +87,23 @@ FAT_8DA4W_SHARED = (
 )
 # Each swap, by the logger whose line "<logger>: <kind>=<n>, ..." counts the
 # calls it swapped in a method:
-# - attention: export_solo --helion-attention also exports forward_others_helion,
-#   forward_others with its prefill attention on Helion's kernels (the CUDA
-#   backend's helion/helion_attention_swap.py, strict). The server's
-#   helion_attention setting picks one of the two at run time.
-#   Its kinds: "sliding" and "global", and "global_nvfp4_fused" for an NVFP4
-#   export's global layers, on Helion's NVFP4 mode in a program of several
-#   sequences.
-# - q4_gemm: an 8da4w checkpoint's int4 x int8 (q4_zpf16_a8) prefill GEMMs on
-#   Helion's kernels (helion/q4_zpf16_a8_swap.py) in forward_others_helion only:
-#   export_solo --helion-q4-gemm, which implies --helion-attention. forward_others
-#   keeps the Triton kernels, so the helion_attention setting and the run-time
-#   capability check cover both swaps.
+# - attention: enable the Helion prefill method, including the NVFP4 global
+#   layers (global_nvfp4_fused) for an NVFP4 checkpoint.
+# - q4_gemm: also swap the 8da4w int4 x int8 prefill GEMMs in that method.
+#   The default method keeps Triton; helion_kernels controls both swaps.
 HELION_SWAPS = {"attention": "helion_attention_swap", "q4_gemm": "helion_q4_zpf16_a8_swap"}
 SWAP_COUNTS = re.compile(rf"\b({'|'.join(HELION_SWAPS.values())}): (\w+=\d+(?:, \w+=\d+)*)\s*$")
 
 
-def requested_swaps(
-    checkpoint: str, *, helion: bool = False, attention: bool = False, q4_gemm: bool = False
-) -> tuple[str, ...]:
-    """The Helion swaps of an export of a checkpoint (a VARIANTS key); --helion is every swap
-    the checkpoint has, and the GEMMs' swap, in forward_others_helion, needs the attention's."""
+def requested_swaps(checkpoint: str, *, attention: bool = False, q4_gemm: bool = False) -> tuple[str, ...]:
+    """Validate the checkpoint before the flag combination: only 8da4w supports q4 GEMMs."""
     if q4_gemm and checkpoint != "8da4w":
-        raise ValueError(
-            "--helion-q4-gemm swaps the int4 x int8 linears of a TorchAO 8da4w checkpoint; "
-            f"the {'GGUF' if checkpoint == 'gguf' else checkpoint.upper()} checkpoint has none"
-        )
-    q4_gemm = q4_gemm or (helion and checkpoint == "8da4w")
-    wanted = {"attention": helion or attention or q4_gemm, "q4_gemm": q4_gemm}
-    return tuple(swap for swap in HELION_SWAPS if wanted[swap])
+        raise ValueError(f"--helion-q4-gemm requires a TorchAO 8da4w checkpoint, not {checkpoint.upper()}")
+    if q4_gemm and not attention:
+        raise ValueError("--helion-q4-gemm requires --helion-attention; GEMM-only export is not supported")
+    if not attention:
+        return ()
+    return ("attention", "q4_gemm") if q4_gemm else ("attention",)
 
 
 def check_nvfp4(capability: Sequence[int], kv_layout: str) -> None:
@@ -159,17 +145,13 @@ def expected_swaps(checkpoint: str, swaps: Sequence[str], architecture: str | No
 
 
 def variant(checkpoint: str = "gguf", swaps: Sequence[str] = (), architecture: str | None = None) -> str:
-    """The export's name: its checkpoint, and with Helion kernels their GPU architecture and, when
-    the export has some of the checkpoint's swaps only, which. An 8da4w export with Helion is a half
-    of the fat .pte (-half-sm120, -half-sm89), and --merge names the fat .pte after the checkpoint."""
+    """Keep plain names; label 8da4w halves and per-architecture Helion exports."""
     name = VARIANTS[checkpoint]
     if not swaps:
         return name
     if fat_half(checkpoint, swaps):
         return f"{name}-half-{architecture}"
-    if tuple(swaps) == requested_swaps(checkpoint, helion=True):
-        return f"{name}-helion-{architecture}"
-    return f"{name}-helion-{'-'.join(swap.replace('_', '-') for swap in swaps)}-{architecture}"
+    return f"{name}-helion-{architecture}"
 
 
 def helion_version_supported(version: str) -> bool:
@@ -348,55 +330,51 @@ def export(
     kv_layout: str = "sequence",
     max_kv_seqs: int = 16,
     max_cells: int = 131072,
-    helion: bool = False,
     helion_attention: bool = False,
     helion_q4_gemm: bool = False,
     nvfp4_attn_act: str | None = None,
 ) -> Path:
     """Export to output (default: dist/models/<variant>); returns the output directory."""
+    checkpoint = checkpoint.expanduser().resolve()
+    acquisition = runpy.run_path(str(ROOT / "packaging/source.py"))
+    env = os.environ.copy()
+    source = None
+    scheme = "gguf"
+    if checkpoint.is_dir():
+        check_torchao_directory(checkpoint)
+        source = acquisition["source_checkout"]()
+        scheme = torchao_scheme(checkpoint, cwd=source, env={**env, "PYTHONPATH": str(source / "src")})
+    swaps = requested_swaps(scheme, attention=helion_attention, q4_gemm=helion_q4_gemm)
+    if swaps and kv_layout != "sequence":
+        raise ValueError("--helion-attention needs --kv-layout sequence")
+    if max_kv_seqs < 1 or max_cells < 2:
+        raise ValueError("--max-kv-seqs must be positive and --max-cells must leave a padding cell")
+    nvfp4 = scheme == "nvfp4"
+    if not nvfp4 and nvfp4_attn_act is not None:
+        raise ValueError(f"--nvfp4-attn-act is an option of NVFP4 checkpoints, not of a {scheme} one")
+
     import torch
 
     if platform.system() != "Linux" or not torch.cuda.is_available():
         raise RuntimeError("Export requires Linux with a CUDA GPU.")
-    checkpoint = checkpoint.expanduser().resolve()
-    torchao = checkpoint.is_dir()
-    options = {"helion": helion, "attention": helion_attention, "q4_gemm": helion_q4_gemm}
-    if torchao:
-        check_torchao_directory(checkpoint)
-    else:
-        requested_swaps("gguf", **options)
-        if nvfp4_attn_act is not None:
-            raise ValueError("--nvfp4-attn-act is an option of NVFP4 checkpoints")
     capability = tuple(torch.cuda.get_device_capability())
-    architecture = None
-    if helion or helion_attention or helion_q4_gemm:
-        if kv_layout != "sequence":
-            raise ValueError("--helion-attention needs --kv-layout sequence")
-        architecture = helion_architecture(capability)
-    acquisition = runpy.run_path(str(ROOT / "packaging/source.py"))
-    source = acquisition["source_checkout"]()
+    if nvfp4:
+        check_nvfp4(capability, kv_layout)
+        nvfp4_attn_act = nvfp4_attn_act or NVFP4_ATTN_ACT
+    architecture = helion_architecture(capability) if swaps else None
+    half = fat_half(scheme, swaps)
+    expected = expected_swaps(scheme, swaps, architecture)
+    helion_record = helion_provenance() if expected else None
+    source = source or acquisition["source_checkout"]()
     metadata = acquisition["source_metadata"]()
-    expected = runpy.run_path(str(source / "torch_pin.py"))["TORCH_VERSION"]
-    if torch.__version__.split("+")[0] != expected or torch.version.cuda != "13.2":
-        raise RuntimeError(f"Export requires torch {expected}+cu132; found {torch.__version__}")
-    env = os.environ.copy()
+    torch_version = runpy.run_path(str(source / "torch_pin.py"))["TORCH_VERSION"]
+    if torch.__version__.split("+")[0] != torch_version or torch.version.cuda != "13.2":
+        raise RuntimeError(f"Export requires torch {torch_version}+cu132; found {torch.__version__}")
     env["PYTHONPATH"] = str(source / "src")
     env["PYTHONUNBUFFERED"] = "1"
     env["CUDA_HOME"] = os.environ.get("CUDA_HOME", "/usr/local/cuda-13.2")
     env["PATH"] = str(Path(env["CUDA_HOME"]) / "bin") + os.pathsep + env["PATH"]
     prepare_sdk(source, env)
-    scheme = torchao_scheme(checkpoint, cwd=source, env=env) if torchao else "gguf"
-    swaps = requested_swaps(scheme, **options)
-    half = fat_half(scheme, swaps)
-    expected = expected_swaps(scheme, swaps, architecture)
-    # Helion compiles kernels only where the export's log will count swaps.
-    helion_record = helion_provenance() if expected else None
-    nvfp4 = scheme == "nvfp4"
-    if nvfp4:
-        check_nvfp4(capability, kv_layout)
-        nvfp4_attn_act = nvfp4_attn_act or NVFP4_ATTN_ACT
-    elif nvfp4_attn_act is not None:
-        raise ValueError(f"--nvfp4-attn-act is an option of NVFP4 checkpoints, not of a {scheme} one")
     checkpoint_arguments, source_provenance = checkpoint_source(checkpoint, scheme)
     name = variant(scheme, swaps, architecture)
     output = (output or ROOT / "dist/models" / name).expanduser().resolve()
@@ -432,7 +410,8 @@ def export(
         "--forward-sizes",
         forward_sizes,
         *(["--kv-cache-dtype", NVFP4_KV_CACHE_DTYPE, "--nvfp4-attn-act", nvfp4_attn_act] if nvfp4 else []),
-        *(["--helion-q4-gemm"] if "q4_gemm" in swaps else ["--helion-attention"] if "attention" in swaps else []),
+        *(["--helion-attention"] if "attention" in swaps else []),
+        *(["--helion-q4-gemm"] if "q4_gemm" in swaps else []),
         *(["--helion-capability", ".".join(map(str, HELION_8DA4W_CAPABILITY))] if half else []),
         "--output-dir",
         str(output),
@@ -561,22 +540,26 @@ def merge(halves: Sequence[Path], output: Path | None = None) -> Path:
     return output
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--checkpoint", type=Path,
-                        help="The pinned 17G GGUF file, or a TorchAO 8da4w or NVFP4 checkpoint directory "
-                             "(model.pt and params.json)")
-    parser.add_argument("--merge", type=Path, nargs="+", metavar="HALF",
-                        help="Merge the fat 8da4w .pte from its two halves (the --helion exports of an "
-                             "8da4w checkpoint on an RTX 5090 and an RTX 4090) instead of exporting")
+def main(argv: Sequence[str] | None = None) -> None:
+    # Keep export defaults in export() so --merge can reject every explicit export option.
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False, argument_default=argparse.SUPPRESS,
+    )
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--checkpoint", type=Path,
+                      help="The pinned 17G GGUF file, or a TorchAO 8da4w or NVFP4 checkpoint directory "
+                           "(model.pt and params.json)")
+    mode.add_argument("--merge", type=Path, nargs=2, metavar="HALF",
+                      help="Merge two 8da4w halves exported on an RTX 5090 and an RTX 4090. "
+                           "Only --output-dir can be passed with --merge.")
     parser.add_argument("--output-dir", type=Path, help="Default: dist/models/<variant>")
-    parser.add_argument("--forward-sizes", default="1,4", help="Static batch sizes; default matches CI's smaller configuration")
-    parser.add_argument("--kv-layout", choices=("sequence", "cell"), default="sequence",
-                        help="Sequence layout uses private histories and sliding-window ring buffers")
-    parser.add_argument("--max-kv-seqs", type=int, default=16,
-                        help="Sequence slots: default fits four sessions, eight prefixes and four captures")
-    parser.add_argument("--max-cells", type=int, default=131072,
-                        help="Total shared token cells when --kv-layout=cell")
+    parser.add_argument("--forward-sizes", help="Static batch sizes (default: 1,4)")
+    parser.add_argument("--kv-layout", choices=("sequence", "cell"),
+                        help="Sequence layout (default) uses private histories and sliding-window ring buffers")
+    parser.add_argument("--max-kv-seqs", type=int,
+                        help="Sequence slots (default: 16, for four sessions, eight prefixes and four captures)")
+    parser.add_argument("--max-cells", type=int, help="Total shared token cells with --kv-layout cell (default: 131072)")
     parser.add_argument("--nvfp4-attn-act", choices=NVFP4_ATTN_ACTS,
                         help="NVFP4 checkpoint: activation dtype of its attention projections "
                              f"(default: {NVFP4_ATTN_ACT})")
@@ -589,36 +572,24 @@ if __name__ == "__main__":
         "RTX 5090 (...-helion-sm120); a GGUF export's variant names the architecture "
         "(...-helion-sm120, -sm89).",
     )
-    kernels.add_argument("--helion", action="store_true",
-                         help="Every Helion swap the checkpoint has: --helion-attention, and for an 8da4w "
-                              "checkpoint also --helion-q4-gemm")
     kernels.add_argument("--helion-attention", action="store_true",
-                         help="Also export forward_others_helion, the prefill method with its attention on "
-                              "Helion's kernels, which the server runs unless helion_attention is off")
+                         help="Export Helion prefill attention. This alone does not enable GEMMs.")
     kernels.add_argument("--helion-q4-gemm", action="store_true",
-                         help="Run an 8da4w checkpoint's int4 x int8 prefill GEMMs on Helion's kernels in "
-                              "forward_others_helion (implies --helion-attention); forward_others keeps "
-                              "the default kernels")
-    args = parser.parse_args()
-    if args.merge:
-        merge(args.merge, args.output_dir)
-        sys.exit(0)
-    if args.checkpoint is None:
-        parser.error("--checkpoint is required unless --merge")
-    if args.max_kv_seqs < 1 or args.max_cells < 2:
-        parser.error("--max-kv-seqs must be positive and --max-cells must leave a padding cell")
-    # An 8da4w or NVFP4 directory is told apart in the export environment; a file is the GGUF.
-    if not args.checkpoint.expanduser().is_dir():
-        try:
-            requested_swaps("gguf", helion=args.helion, attention=args.helion_attention,
-                            q4_gemm=args.helion_q4_gemm)
-        except ValueError as error:
-            parser.error(str(error))
-        if args.nvfp4_attn_act is not None:
-            parser.error("--nvfp4-attn-act is an option of NVFP4 checkpoints")
-    if (args.helion or args.helion_attention) and args.kv_layout != "sequence":
-        parser.error("--helion-attention needs --kv-layout sequence")
-    export(args.checkpoint, args.output_dir, args.forward_sizes,
-           kv_layout=args.kv_layout, max_kv_seqs=args.max_kv_seqs, max_cells=args.max_cells,
-           helion=args.helion, helion_attention=args.helion_attention,
-           helion_q4_gemm=args.helion_q4_gemm, nvfp4_attn_act=args.nvfp4_attn_act)
+                         help="8da4w only: also export Helion int4 x int8 prefill GEMMs. Requires --helion-attention.")
+    options = vars(parser.parse_args(argv))
+    output = options.pop("output_dir", None)
+    if "merge" in options:
+        halves = options.pop("merge")
+        if options:
+            flags = ", ".join("--" + key.replace("_", "-") for key in options)
+            parser.error(f"--merge cannot be used with export options: {flags}")
+        merge(halves, output)
+        return
+    try:
+        export(output=output, **options)
+    except ValueError as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()

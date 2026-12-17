@@ -98,11 +98,29 @@ for line in sys.stdin:
     assert (tmp_path / "spawned").read_text().splitlines() == ["0 1", "1 0"]
 
 
-# [backends.cuda] turns it on for CUDA exports' Helion attention method (test_cuda_helion_attention.py).
-@pytest.mark.parametrize(("system", "expected"), [("Darwin", True), ("Linux", True)])
-def test_helion_attention_is_a_metal_and_cuda_backend_setting(monkeypatch, system, expected):
+@pytest.mark.parametrize(("system", "expected"), [("Darwin", True), ("Linux", False)])
+def test_helion_attention_is_a_metal_backend_setting(monkeypatch, system, expected):
     monkeypatch.setattr(platform, "system", lambda: system)
     assert load_settings({}).helion_attention is expected
+
+
+@pytest.mark.parametrize("attention", [True, False])
+def test_metal_controls_remain_independent_of_cuda(tmp_path, monkeypatch, attention):
+    from muse_inference import cli
+
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    path = tmp_path / "config.toml"
+    path.write_text("[backends.metal]\nhelion_attention = false\n[backends.cuda]\nhelion_kernels = false\n")
+    assert not load_settings({}, path).helion_attention
+    flags = ["--helion-attention", "--no-device-optimized-linears"] if attention else [
+        "--no-helion-attention", "--device-optimized-linears"
+    ]
+    args = cli.parser().parse_args(["serve", *flags])
+    settings = load_settings({"helion_attention": args.helion_attention,
+                              "device_optimized_linears": args.device_optimized_linears}, path)
+    env = glimmer.worker_environment(settings)
+    assert env[glimmer.HELION_CACHE_KERNELS_ENV] == ("1" if attention else "0")
+    assert env[glimmer.HELION_LINEAR_KERNELS_ENV] == ("0" if attention else "1")
 
 
 def test_helion_attention_is_a_serve_flag():

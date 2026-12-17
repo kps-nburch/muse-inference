@@ -70,14 +70,10 @@ device_optimized_linears = true
 [backends.cuda]
 dflash = false
 
-# Helion kernels: an export made with packaging/export_cuda.py --helion (or
-# --helion-attention) carries a second prefill method on Helion's kernels (its
-# attention, and for an 8da4w export its int4 x int8 GEMMs), compiled for the
-# export GPU's architecture (SM120: RTX 5090 / 5080; SM89: RTX 4090; the 8da4w
-# export carries the RTX 4090's). On a GPU of that architecture the worker runs it
-# in place of the default one; false keeps the default kernels. Exports without
-# that method, and GPUs of other architectures, ignore it.
-helion_attention = true
+# Run all exported Helion prefill kernels (attention and any int4 x int8 GEMMs)
+# on a matching GPU. The merged 8da4w model uses them only on the RTX 4090.
+# Set false to keep the default kernels. Plain exports are unaffected.
+helion_kernels = true
 
 # .ptn models (ExecuTorch's native backend).
 [backends.native]
