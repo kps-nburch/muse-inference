@@ -1905,3 +1905,64 @@ def test_a_missing_listed_file_goes_to_the_hub_and_says_so_offline(tmp_path, mon
     assert main(["pull", "local", "--variant", "pinned"]) == 1
     api.model_info.assert_called_once()
     assert "offline mode is enabled" in capsys.readouterr().err
+
+
+@pytest.fixture
+def vision_catalog(tmp_path, monkeypatch):
+    path = tmp_path / "vision-models.yaml"
+    path.write_text(f"""
+local:
+  backends:
+    native:
+      platform: linux-x86_64
+      default_variant: with-images
+      variants:
+        with-images:
+          repo_id: owner/ptn
+          revision: {"a" * 40}
+          directory: with-images
+          files: [encoder.ptn, glimmer.ptn]
+          vision: encoder.ptn
+""")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    return path
+
+
+def test_pull_fetches_the_vision_package_and_serve_uses_it(hub, vision_catalog, monkeypatch):
+    files(hub, "with-images/encoder.ptn", "with-images/glimmer.ptn")
+    assert main(["pull", "local"]) == 0
+    # The vision package is a .ptn too, but the catalog names it, so it is not taken for the model.
+    assert download.default_model().path == hub.snapshot / "with-images/glimmer.ptn"
+    assert sorted(item.args[1] for item in hub.fetch.call_args_list) == [
+        "with-images/encoder.ptn", "with-images/glimmer.ptn"]
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    settings = serve.call_args.args[1]
+    assert settings.native_vision_ptn == str(hub.snapshot / "with-images/encoder.ptn")
+
+
+@pytest.mark.parametrize(("variant", "error"), [
+    ("{repo_id: o/r, revision: x, directory: a, files: [a.ptn], vision: v.ptn}", "vision must be declared"),
+    ("{repo_id: o/r, revision: x, directory: a, vision: v.ptn}", "vision must be declared"),
+    ("{repo_id: o/r, revision: x, directory: a, files: [a.pte, v.ptn], vision: v.ptn}", "vision must be declared"),
+    ("{repo_id: o/r, revision: x, directory: a, files: [a.ptn, v.ptn, m.json], vision: v.ptn, vision_manifest: m.json}",
+     "vision_manifest"),
+])
+def test_a_vision_package_is_declared_in_the_files_of_a_ptn_export(tmp_path, monkeypatch, variant, error):
+    path = tmp_path / "models.yaml"
+    path.write_text(f"local:\n  backends:\n    native: {{platform: linux-x86_64, default_variant: a, variants: {{a: {variant}}}}}\n")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    with pytest.raises(ValueError, match=error):
+        model_catalog.load_catalog()
+
+
+def test_a_ptn_export_takes_a_vision_package_without_a_manifest(tmp_path, monkeypatch):
+    path = tmp_path / "models.yaml"
+    variant = "{repo_id: o/r, revision: x, directory: a, files: [a.ptn, v.ptn], vision: v.ptn}"
+    path.write_text(f"local:\n  backends:\n    native: {{platform: linux-x86_64, default_variant: a, variants: {{a: {variant}}}}}\n")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    model_catalog.load_catalog()

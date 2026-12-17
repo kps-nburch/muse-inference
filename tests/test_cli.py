@@ -285,9 +285,13 @@ def test_requested_serving_settings_start_own_script_server(tmp_path, monkeypatc
     assert start.call_args.args[0] == model
 
 
-@pytest.mark.parametrize(("files", "draft"), [(["model.ptn", "dflash.ptn"], None), (["model.ptn", "dflash2.ptn"], "dflash2.ptn")])
-def test_a_selection_with_a_draft_starts_its_own_script_server(tmp_path, monkeypatch, files, draft):
-    # The selection's draft is not advertised either, so a script serving it starts its own server.
+@pytest.mark.parametrize(("files", "draft", "vision"), [
+    (["model.ptn", "dflash.ptn"], None, None),
+    (["model.ptn", "dflash2.ptn"], "dflash2.ptn", None),
+    (["model.ptn", "encoder.ptn"], None, "encoder.ptn"),
+], ids=["draft beside", "named draft", "vision package"])
+def test_a_selection_with_a_companion_starts_its_own_script_server(tmp_path, monkeypatch, files, draft, vision):
+    # The selection's draft and vision package are not advertised either, so a script serving it starts its own server.
     from muse_inference import download, launch
 
     model = tmp_path / "model.ptn"
@@ -295,7 +299,10 @@ def test_a_selection_with_a_draft_starts_its_own_script_server(tmp_path, monkeyp
         (tmp_path / name).touch()
     script = tmp_path / "run.py"
     script.touch()
-    pulled = download.PulledModel(path=model, files=files, dflash=True, dflash_draft=draft)
+    pulled = download.PulledModel(
+        path=model, files=files, dflash=draft is not None or "dflash.ptn" in files, dflash_draft=draft,
+        vision=vision,
+    )
     monkeypatch.setattr(download, "default_model", lambda: pulled)
     monkeypatch.setattr(launch, "reusable_server", Mock(side_effect=AssertionError("cannot be verified")))
     start = Mock(return_value=0)

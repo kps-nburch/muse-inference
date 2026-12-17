@@ -29,7 +29,8 @@ def selection_needs_its_own_server() -> bool:
         return False
     if pulled is None or pulled.path.suffix != ".ptn":
         return False
-    return bool(pulled.dflash_draft) or any(name in DFLASH_DRAFTS for name in pulled.files or ())
+    drafts = bool(pulled.dflash_draft) or any(name in DFLASH_DRAFTS for name in pulled.files or ())
+    return drafts or pulled.vision is not None
 
 
 def tokenizer_folder(value: str) -> str:
@@ -312,11 +313,13 @@ def main(argv: list[str] | None = None) -> int:
                 from .catalog import DFLASH_DRAFTS
 
                 drafts = [name for name in pulled.files or () if name in DFLASH_DRAFTS]
-                draft = defaults.get("dflash_draft") or (drafts[0] if len(drafts) == 1 else None)
-                if draft:
-                    # The draft the variant names or the pull fetched sits next to its model;
-                    # a --dflash-draft still wins.
-                    defaults["dflash_draft"] = str(pulled.path.with_name(draft))
+                if not defaults.get("dflash_draft") and len(drafts) == 1:
+                    # Serve the draft the pull fetched, not another one beside it.
+                    defaults["dflash_draft"] = drafts[0]
+                # The variant's draft and vision files sit next to its model; explicit options still win.
+                for name, setting in (("dflash_draft", "dflash_draft"), ("vision", "native_vision_ptn")):
+                    if defaults.get(name):
+                        defaults[setting] = str(pulled.path.with_name(defaults.pop(name)))
                 settings = load_settings(values, model_defaults=defaults)
         if model is None:
             from .download import missing_model_hint
