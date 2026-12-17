@@ -1869,7 +1869,9 @@ def test_a_partial_snapshot_of_the_listed_files_is_reused_without_the_hub(cached
     assert download._local_export(source.model_copy(update={"files": None})) is None
 
 
-def test_pull_names_the_missing_file_before_going_offline(cached_export, tmp_path, monkeypatch, capsys):
+# huggingface_hub may refuse the partial snapshot (then each listed file is looked up) or return it without the file.
+@pytest.mark.parametrize("snapshot_returned", [False, True], ids=["looked up file by file", "partial snapshot returned"])
+def test_pull_names_the_missing_file_before_going_offline(cached_export, tmp_path, monkeypatch, capsys, snapshot_returned):
     from functools import partial
 
     from huggingface_hub import try_to_load_from_cache
@@ -1890,7 +1892,10 @@ local:
     monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
     monkeypatch.setattr(download, "try_to_load_from_cache", partial(try_to_load_from_cache, cache_dir=cached_export.repo.parent))
-    monkeypatch.setattr(download, "snapshot_download", Mock(side_effect=LocalEntryNotFoundError("incomplete snapshot")))
+    if snapshot_returned:
+        monkeypatch.setattr(download, "snapshot_download", Mock(return_value=str(cached_export.snapshot)))
+    else:
+        monkeypatch.setattr(download, "snapshot_download", Mock(side_effect=LocalEntryNotFoundError("incomplete snapshot")))
     cached_export.add("pinned/pinned.ptn", "model")
     api = Mock()
     api.model_info.side_effect = OfflineModeIsEnabled("offline mode is enabled")
@@ -1975,3 +1980,69 @@ def test_a_ptn_export_takes_a_vision_package_without_a_manifest(tmp_path, monkey
     path.write_text(f"local:\n  backends:\n    native: {{platform: linux-x86_64, default_variant: a, variants: {{a: {variant}}}}}\n")
     monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
     model_catalog.load_catalog()
+
+
+def test_a_vision_package_never_decides_the_engine_or_the_model(tmp_path, monkeypatch):
+    # Listed first, a vision package must not be taken for the export's model.
+    assert model_catalog.engine_of(["vision.ptn", "base.ptn"], "vision.ptn") == "native"
+    assert model_catalog.engine_of(["vision.ptn", "model.pte"], "vision.ptn") == "pte"
+    source = download.ModelSource(
+        repo_id="o/r", revision="a" * 40, directory="d", files=["vision.ptn", "base.ptn"], vision="vision.ptn"
+    )
+    assert source.runs_on() == "native"
+    path = tmp_path / "models.yaml"
+    variant = "{repo_id: o/r, revision: x, directory: a, files: [v.ptn, a.ptn], vision: v.ptn}"
+    path.write_text(f"local:\n  backends:\n    native: {{platform: linux-x86_64, default_variant: a, variants: {{a: {variant}}}}}\n")
+    monkeypatch.setenv("MUSE_INFERENCE_CATALOG", str(path))
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    checked = Mock()
+    monkeypatch.setattr(download, "_check_servable", checked)
+    download._model_source("local")
+    assert checked.call_args.args[0] == "a.ptn"
+
+
+@pytest.mark.parametrize(("files", "vision"), [
+    (["v.ptn", "a.pte"], "v.ptn"),  # a .pte export, whatever comes first
+    (["base.ptn", "v.bin"], "v.bin"),  # not a .ptn
+    (["base.ptn", "dflash.ptn"], "dflash.ptn"),  # a DFlash draft
+    (["base.ptn"], "v.ptn"),  # not listed
+], ids=["pte export", "not a ptn", "a draft", "not listed"])
+def test_vision_must_be_a_listed_ptn_package_of_a_ptn_export(files, vision):
+    with pytest.raises(ValueError, match="vision must be declared"):
+        download.ModelSource(repo_id="o/r", revision="a" * 40, directory="d", files=files, vision=vision)
+
+
+def test_cached_digests_match_on_the_path_inside_the_snapshot(cached_export, capsys):
+    import hashlib
+
+    snapshot = cached_export.snapshot
+    good, _ = cached_export.add("pinned/model.ptn", "model")
+    # Same file name and a path ending in the pinned path, but another folder: no pin applies to it.
+    other, _ = cached_export.add("xpinned/model.ptn", "other")
+    pin = {"model.ptn": hashlib.sha256(b"model").hexdigest()}
+    source = download.ModelSource(repo_id="owner/repo", revision="a" * 40, directory="pinned", files=["model.ptn"], sha256=pin)
+    assert download._cached_files_match(source, [good, other], snapshot)
+    assert good.exists() and other.exists()
+    # A pinned file whose bytes differ is removed so pull downloads it again (failing control).
+    wrong = source.model_copy(update={"sha256": {"model.ptn": "0" * 64}})
+    assert not download._cached_files_match(wrong, [good, other], snapshot)
+    assert not good.exists() and other.exists()
+    assert download._snapshot_root(snapshot / "pinned/model.ptn", source) == snapshot
+
+
+def test_removing_a_variant_names_a_variant_it_leaves_incomplete(shared_base, capsys):
+    # Only the DFlash variant was pulled; the plain variant's one file is part of it, so it cannot show it was
+    # pulled on its own: removing DFlash deletes the base too, and says the plain variant is no longer complete.
+    shared_base.add("base.ptn", "dflash.ptn")
+    assert main(["pull", "local", "--variant", "default", "--remove"]) == 0
+    out = capsys.readouterr().out
+    assert shared_base.present() == set()
+    assert "No longer complete: local plain" in out
+    # Removing a variant that leaves no other one incomplete says nothing of the kind (control).
+    shared_base.add("base.ptn", "dflash.ptn", "dflash2.ptn")
+    assert main(["pull", "local", "--variant", "dflash2", "--remove"]) == 0
+    out = capsys.readouterr().out
+    assert shared_base.present() == {"base.ptn", "dflash.ptn"}
+    assert "No longer complete" not in out

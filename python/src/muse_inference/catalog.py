@@ -30,9 +30,10 @@ DFLASH_DRAFTS = ("dflash.ptn", "dflash2.ptn")
 ENGINES = ("pte", "native")
 
 
-def engine_of(files: list[str] | None) -> str | None:
-    """A variant's engine from its declared files, or None when it declares none."""
-    models = [name for name in files or () if is_model(name)]
+def engine_of(files: list[str] | None, vision: str | None = None) -> str | None:
+    """A variant's engine from its declared files, or None when it declares none. A vision package is a .ptn
+    too, but not the export's model, so it never decides the engine."""
+    models = [name for name in files or () if is_model(name) and name != vision]
     if not models:
         return None
     return "native" if PurePosixPath(models[0]).suffix == ".ptn" else "pte"
@@ -98,9 +99,13 @@ class ModelExport(ServingProfile):
         ):
             raise ValueError(f"dflash_draft must be one of {', '.join(DFLASH_DRAFTS)}, declared in files, with dflash: true")
         if self.vision is not None and (
-            self.files is None or engine_of(self.files) != "native" or self.vision not in self.files
+            PurePosixPath(self.vision).suffix != ".ptn"
+            or self.vision in DFLASH_DRAFTS
+            or self.files is None
+            or self.vision not in self.files
+            or engine_of(self.files, self.vision) != "native"
         ):
-            raise ValueError("vision must be declared in the files of a .ptn export")
+            raise ValueError("vision must be declared in the files of a .ptn export, as a .ptn other than a DFlash draft")
         return self
 
 
@@ -113,14 +118,14 @@ class ModelSource(ModelExport):
 
     @model_validator(mode="after")
     def engine_matches_files(self):
-        declared = engine_of(self.files)
+        declared = engine_of(self.files, self.vision)
         if self.engine is not None and declared is not None and declared != self.engine:
             raise ValueError(f"A {self.engine} variant cannot export a {'.ptn' if declared == 'native' else '.pte'}")
         return self
 
     def runs_on(self) -> str:
         """The engine this export needs; undeclared legacy exports are .pte."""
-        return self.engine or engine_of(self.files) or "pte"
+        return self.engine or engine_of(self.files, self.vision) or "pte"
 
     @field_validator("directory")
     @classmethod
@@ -162,7 +167,7 @@ class ModelVersion(BaseModel):
         for name, group in groups.items():
             # A group serves one engine, so a platform can offer a .pte and a .ptn group side by side.
             # Variants that declare no files take the engine of those that do.
-            kinds = {engine_of(source.files) for source in group.variants.values()} - {None}
+            kinds = {engine_of(source.files, source.vision) for source in group.variants.values()} - {None}
             if len(kinds) > 1:
                 raise ValueError(f"Backend {name} mixes .pte and .ptn exports; give each engine its own group")
             engine = kinds.pop() if kinds else "pte"

@@ -114,14 +114,15 @@ def _model_source(version: str, variant: str | None = None, *, servable: bool = 
             f"Supported platforms: {', '.join(sorted(sources))}."
         )
     source = sources[target]
-    engine = source.engine or engine_of(source.files)
+    engine = source.engine or engine_of(source.files, source.vision)
     if servable and engine is not None and engine not in engines:
         # Refuse before downloading an export this installation's worker cannot run. A directory-only entry
         # declares no engine; pull checks the model it lists below.
         raise ValueError(unservable(version, variant, target, engine))
     if servable and source.files is not None:
         # A directory-only entry names its model once pull lists the export; check it there.
-        _check_servable(next(name for name in source.files if is_model(name)), f"{version!r} variant {variant!r} for {target}")
+        model_file = next(name for name in source.files if is_model(name) and name != source.vision)
+        _check_servable(model_file, f"{version!r} variant {variant!r} for {target}")
     profile = {"model_id": version, **model.serving.model_dump(exclude_none=True)}
     return source.model_copy(update={
         key: value for key, value in profile.items() if getattr(source, key) is None
@@ -346,7 +347,8 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
     paths = {_entry_path(p) for p in paths}
     # Keep what another complete download, or a selection other than this one, still uses.
     users: dict[Path, list[str]] = {}
-    for label, files in _downloads_beside(model, paths):
+    downloads, contained = _downloads_beside(model, paths)
+    for label, files in downloads:
         for path in files & paths:
             users.setdefault(path, []).append(label)
     is_selection = selected is not None and _entry_path(selected.path) == model and (
@@ -361,6 +363,10 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
         _delete_export(model, removed)
     for path in sorted(users):
         print(f"Kept {path.name}: still used by {', '.join(users[path])}.")
+    # A variant whose files all belong to this one cannot show it was pulled on its own, so its files go too.
+    incomplete = [label for label, files in contained if files & removed]
+    if incomplete:
+        print(f"No longer complete: {', '.join(incomplete)} (its files were part of this download); pull it again to use it.")
     if selected is not None and (is_selection or _entry_path(selected.path) in removed) and default_model() == selected:
         default_model_file().unlink(missing_ok=True)
     if model in removed:
@@ -370,13 +376,16 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
     return None
 
 
-def _downloads_beside(model: Path, paths: set[Path]) -> list[tuple[str, set[Path]]]:
-    """Other catalog variants for this platform downloaded in full next to model, by label and files.
+def _downloads_beside(
+    model: Path, paths: set[Path]
+) -> tuple[list[tuple[str, set[Path]]], list[tuple[str, set[Path]]]]:
+    """Other catalog variants for this platform downloaded in full next to model, by label and files: those that
+    keep shared files, and those whose files all belong to the one being removed.
 
     A variant whose files all belong to the one being removed (such as a draft-less variant beside a
-    DFlash one) cannot show it was downloaded on its own, so it does not keep them."""
+    DFlash one) cannot show it was downloaded on its own, so it does not keep them; removal names it instead."""
     target = f"{platform.system().lower()}-{platform.machine().lower()}"
-    downloads = []
+    downloads, contained = [], []
     for version, release in load_catalog().models.items():
         for name, sources in release.variants.items():
             source = sources.get(target)
@@ -389,7 +398,9 @@ def _downloads_beside(model: Path, paths: set[Path]) -> list[tuple[str, set[Path
             # Only a file outside the removed set shows that the other variant was downloaded itself.
             if not files <= paths:
                 downloads.append((f"{version} {name}", files))
-    return downloads
+            elif files != paths:
+                contained.append((f"{version} {name}", files))
+    return downloads, contained
 
 
 def _delete_export(model: Path, paths: set[Path]) -> None:
@@ -496,12 +507,19 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
     source = _model_source(version, variant)
     if not force and source.files is not None:
         local = _local_export(source)
-        if local is not None and all(p.is_file() for p in local[1]) and _cached_files_match(source, local[1]):
+        complete = local is not None and all(p.is_file() for p in local[1])
+        if complete and _cached_files_match(source, local[1], _snapshot_root(local[0], source)):
             model = local[0]
             _save_default(model, source)
             print(f"Using downloaded model: {model.name}", flush=True)
             return model
-        if local is None and (missing := _missing_cached_files(source)):
+        # A snapshot can come back without some listed files; name them as for a snapshot found file by file.
+        if local is None:
+            missing = _missing_cached_files(source)
+        else:
+            missing = [p.name for p in local[1] if not p.is_file()]
+            missing = missing if len(missing) < len(local[1]) else []
+        if not complete and missing:
             # Say which file sends pull to the Hub, so an offline failure names it.
             print(f"The downloaded {version} export lacks {', '.join(missing)}; fetching it from the Hub.",
                   file=sys.stderr, flush=True)
@@ -572,12 +590,22 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
     return model
 
 
-def _cached_files_match(source: ModelSource, paths: list[Path]) -> bool:
+def _snapshot_root(model: Path, source: ModelSource) -> Path:
+    """The snapshot folder that holds model, the export's model file under source.directory."""
+    return model.parents[len(PurePosixPath(source.directory).parts)]
+
+
+def _cached_files_match(source: ModelSource, paths: list[Path], snapshot: Path) -> bool:
     """Check pinned files already in the cache; a copy that differs is removed so pull downloads it again."""
     pinned = {PurePosixPath(source.directory) / name: digest for name, digest in (source.sha256 or {}).items()}
     match = True
     for path in paths:
-        digest = next((d for name, d in pinned.items() if path.as_posix().endswith(str(name))), None)
+        try:
+            # The file's place in the snapshot, not a suffix of its path, names its pin.
+            relative = PurePosixPath(path.relative_to(snapshot).as_posix())
+        except ValueError:
+            relative = None
+        digest = pinned.get(relative) if relative is not None else None
         if digest is None:
             continue
         print(f"Verifying {path.name}", flush=True)
