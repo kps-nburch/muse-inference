@@ -1417,3 +1417,29 @@ def test_a_backend_a_test_sets_wins_over_the_suites_default(tmp_path, monkeypatc
     monkeypatch.setattr(glimmer, "installed_backend", lambda: "rocm")
     with pytest.raises(ValueError, match="serves .ptn models only"):
         glimmer.server_options(tmp_path / "model.pte", load_settings({}))
+
+
+def test_the_default_reply_limit_reaches_a_launcher_that_takes_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(glimmer, "gpu_available", lambda: True)
+    monkeypatch.setattr(glimmer, "launcher_default_max_tokens_supported", lambda: True)
+    model = tmp_path / "glimmer.ptn"
+    assert flag(glimmer.server_options(model, load_settings({})), "--default-max-tokens") == "16384"
+    assert flag(glimmer.server_options(model, load_settings({"default_max_tokens": 64})), "--default-max-tokens") == "64"
+    assert "--default-max-tokens" not in glimmer.server_options(model, load_settings({"default_max_tokens": 0}))
+
+
+def test_an_older_launcher_keeps_its_own_reply_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(glimmer, "gpu_available", lambda: True)
+    monkeypatch.setattr(glimmer, "launcher_default_max_tokens_supported", lambda: False)
+    assert "--default-max-tokens" not in glimmer.server_options(tmp_path / "glimmer.ptn", load_settings({}))
+
+
+def test_the_packaged_launcher_parses_the_default_reply_limit(tmp_path, monkeypatch):
+    if "--default-max-tokens" not in glimmer.launcher_help():
+        pytest.skip("The staged launcher predates --default-max-tokens")
+    assert glimmer.launcher_default_max_tokens_supported()
+    monkeypatch.setattr(glimmer, "gpu_available", lambda: True)
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    options = glimmer.server_options(model, load_settings({}))
+    assert parsed_by_the_launcher(options).default_max_tokens == 16384

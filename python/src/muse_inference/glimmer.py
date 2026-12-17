@@ -267,11 +267,25 @@ def native_vision_dflash_supported() -> bool:
 
 
 @functools.cache
+def launcher_default_max_tokens_supported() -> bool:
+    """Whether the packaged launcher takes --default-max-tokens."""
+    return _launcher_accepts("--default-max-tokens", "1") is True
+
+
+@functools.cache
 def native_kv_q4_1_supported() -> bool | None:
     """Whether the packaged launcher stores a .ptn model's KV cache in Q4_1: launchers without native Q4_1 KV
     refuse --kv-storage for the native backend, later ones accept it. None when the launcher could not be
     checked, which serve treats as unsupported."""
     return _launcher_accepts("--kv-storage", "q4_1")
+
+
+def default_max_tokens_options(settings: Settings) -> list[str]:
+    """The reply limit for requests that set none, when the installed launcher takes one."""
+    if settings.default_max_tokens == 0 or not launcher_default_max_tokens_supported():
+        # An older launcher keeps its own limit: the room left in the context.
+        return []
+    return ["--default-max-tokens", str(settings.default_max_tokens)]
 
 
 def server_options(model: Path, settings: Settings) -> list[str]:
@@ -312,6 +326,7 @@ def server_options(model: Path, settings: Settings) -> list[str]:
     ]
     if settings.prefix_cache_entries > 0 and settings.prefix_checkpoint_prompt_end == "every":
         options.extend(["--prefix-checkpoint-prompt-end", "every"])
+    options.extend(default_max_tokens_options(settings))
     if native:
         # The .ptn holds every weight; a DFlash draft and a vision package are packages of their own.
         device = native_device(settings)

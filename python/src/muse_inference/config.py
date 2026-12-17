@@ -24,6 +24,7 @@ class Settings(BaseModel):
     host: str
     port: int = Field(ge=1, le=65535)
     context: int = Field(gt=1)
+    default_max_tokens: int = Field(default=0, ge=0)
     concurrency: int = Field(ge=1, le=64)
     prefix_cache_entries: int = Field(ge=0)
     prefix_checkpoint_prompt_end: Literal["initial", "every"]
