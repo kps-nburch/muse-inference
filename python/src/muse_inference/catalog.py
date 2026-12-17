@@ -120,6 +120,17 @@ class ModelCatalog:
                 ids.update(source.model_id for source in locations.values() if source.model_id)
         return ids
 
+    def efforts_for_tokenizer(self, tokenizer: str) -> list[ReasoningEffort] | None:
+        """The reasoning levels of the release profiles that serve this tokenizer folder, when they agree."""
+        folder = resource_path(tokenizer).resolve()
+        found = {
+            tuple(model.serving.reasoning_efforts)
+            for model in self.models.values()
+            if model.serving.tokenizer and model.serving.reasoning_efforts is not None
+            and resource_path(model.serving.tokenizer).resolve() == folder
+        }
+        return list(found.pop()) if len(found) == 1 else None
+
     def resolve(self, name: str) -> str:
         canonical = self.aliases.get(name, name)
         if canonical not in self.models:

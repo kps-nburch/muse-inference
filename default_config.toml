@@ -20,6 +20,8 @@ tokenizer = "tokenizers/glimmer_1_0"
 worker = "muse_glimmer_batching_worker"
 tool_parser = "atem"
 # Agent reasoning controls for a local Glimmer export, in order of preference.
+# A bundled release tokenizer (such as tokenizers/glimmer_1_5) takes its catalog
+# profile's levels instead, unless a --config file or the command line sets them.
 reasoning_efforts = ["low", "medium", "high"]
 
 # Listening address and port. 127.0.0.1 accepts local connections only.

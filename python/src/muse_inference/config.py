@@ -111,12 +111,29 @@ def config_overrides(path: Path) -> dict:
     return _read_config(path)
 
 
+def family_reasoning_efforts(tokenizer: str) -> list[str] | None:
+    """The reasoning levels the catalog's release profile gives this tokenizer folder, or None."""
+    from .catalog import load_catalog
+
+    try:
+        return load_catalog().efforts_for_tokenizer(tokenizer)
+    except (OSError, ValueError):
+        # Choosing levels for an explicit path must not depend on a readable catalog.
+        return None
+
+
 def load_settings(
     overrides: dict, config_path: Path | None = None, *, model_defaults: dict | None = None
 ) -> Settings:
     values = load_defaults()
-    values.update(model_defaults or {})
+    chosen = dict(model_defaults or {})
     if config_path is not None:
-        values.update(config_overrides(config_path))
-    values.update({key: value for key, value in overrides.items() if value is not None})
+        chosen.update(config_overrides(config_path))
+    chosen.update({key: value for key, value in overrides.items() if value is not None})
+    values.update(chosen)
+    if "reasoning_efforts" not in chosen:
+        # An explicit model path with a bundled release tokenizer offers that release's levels.
+        efforts = family_reasoning_efforts(values["tokenizer"])
+        if efforts is not None:
+            values["reasoning_efforts"] = efforts
     return Settings.model_validate(values)
