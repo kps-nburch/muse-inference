@@ -56,6 +56,9 @@ class ModelSource(ModelExport):
     repo_id: str
     revision: str
     directory: str
+    # A CUDA export with Helion kernels: the compute capability they were compiled for
+    # (e.g. "12.0"), whose GPUs alone run them.
+    cuda_capability: str | None = Field(default=None, pattern=r"^\d+\.\d+$")
 
     @field_validator("directory")
     @classmethod

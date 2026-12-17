@@ -119,6 +119,7 @@ readme = readme.replace(
 )
 readme = readme.replace('src="img/', f'src="{repository}/raw/v{version}/img/')
 readme = readme.replace("](docs/", f"]({repository}/blob/v{version}/docs/")
+readme = readme.replace("](.github/", f"]({repository}/blob/v{version}/.github/")
 
 
 class EggInfo(egg_info):

@@ -47,7 +47,7 @@ def test_helion_attention_setting_sets_the_worker_environment(
     else:
         monkeypatch.setenv(glimmer.HELION_CACHE_KERNELS_ENV, inherited)
     env = glimmer.worker_environment(load_settings(overrides))
-    assert (None if env is None else env[glimmer.HELION_CACHE_KERNELS_ENV]) == expected
+    assert (None if env is None else env.get(glimmer.HELION_CACHE_KERNELS_ENV)) == expected
     # The server's own environment is left as it was.
     assert os.environ.get(glimmer.HELION_CACHE_KERNELS_ENV) == inherited
 
@@ -98,8 +98,9 @@ for line in sys.stdin:
     assert (tmp_path / "spawned").read_text().splitlines() == ["0 1", "1 0"]
 
 
-@pytest.mark.parametrize(("system", "expected"), [("Darwin", True), ("Linux", False)])
-def test_helion_attention_is_a_metal_backend_setting(monkeypatch, system, expected):
+# [backends.cuda] turns it on for CUDA exports' Helion attention method (test_cuda_helion_attention.py).
+@pytest.mark.parametrize(("system", "expected"), [("Darwin", True), ("Linux", True)])
+def test_helion_attention_is_a_metal_and_cuda_backend_setting(monkeypatch, system, expected):
     monkeypatch.setattr(platform, "system", lambda: system)
     assert load_settings({}).helion_attention is expected
 
@@ -129,7 +130,7 @@ def test_device_optimized_linears_setting_sets_the_worker_environment(
     else:
         monkeypatch.setenv(glimmer.HELION_LINEAR_KERNELS_ENV, inherited)
     env = glimmer.worker_environment(load_settings(overrides))
-    assert (None if env is None else env[glimmer.HELION_LINEAR_KERNELS_ENV]) == expected
+    assert (None if env is None else env.get(glimmer.HELION_LINEAR_KERNELS_ENV)) == expected
     assert os.environ.get(glimmer.HELION_LINEAR_KERNELS_ENV) == inherited
 
 

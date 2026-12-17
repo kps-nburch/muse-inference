@@ -70,6 +70,14 @@ device_optimized_linears = true
 [backends.cuda]
 dflash = false
 
+# Helion attention kernels: an export made with packaging/export_cuda.py --helion
+# (or --helion-attention) carries a second prefill method on Helion's attention
+# kernels, compiled for the export GPU's architecture (SM120: RTX 5090 / 5080;
+# SM89: RTX 4090). On a GPU of that architecture the worker runs it in place of the
+# default one; false keeps the default attention. Exports without that method, and
+# GPUs of other architectures, ignore it.
+helion_attention = true
+
 # .ptn models (ExecuTorch's native backend).
 [backends.native]
 # "auto" uses the GPU when one is present, else the CPU; "gpu" or "cpu" forces one.

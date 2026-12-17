@@ -90,6 +90,21 @@ uv pip install -e .
 
 </details>
 
+<details>
+<summary>Export a CUDA model with Helion kernels (RTX 5090, RTX 4090)</summary>
+
+Helion is needed only to export. In a source checkout set up for CUDA exports, on an RTX 5090 or RTX 4090, run:
+
+```sh
+uv pip install 'helion[cute]==1.6.4'
+python packaging/export_cuda.py --checkpoint models/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf --helion
+muse-inference serve --model dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-sm120
+```
+
+The export runs Helion's kernels on GPUs of its own architecture only: its name ends in `-helion-sm120` (RTX 5090) or `-helion-sm89` (RTX 4090). `serve --no-helion-attention` keeps the default attention. See [Helion kernels](.github/RELEASING.md#helion-kernels-rtx-5090-and-rtx-4090) for the options and requirements.
+
+</details>
+
 ## Use it
 
 Pick one:
