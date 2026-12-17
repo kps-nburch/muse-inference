@@ -335,8 +335,7 @@ def helion_attention_mismatch(model: Path) -> str | None:
     return (
         f"{model.name} carries Helion attention kernels for compute capability "
         f"{describe_capability(divmod(exported, 10))}, and this GPU's is {describe_capability(local)}: "
-        "it serves with its default attention. Export or pull the variant for this GPU's architecture "
-        "to run Helion's kernels."
+        "it serves with its default kernels on this GPU."
     )
 
 

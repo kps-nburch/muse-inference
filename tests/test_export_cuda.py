@@ -25,7 +25,8 @@ NVFP4_VARIANT = EXPORT["VARIANTS"]["nvfp4"]
         ("gguf", {"attention": True}, ("attention",)),
         ("8da4w", {"helion": True}, ("attention", "q4_gemm")),
         ("8da4w", {"attention": True}, ("attention",)),
-        ("8da4w", {"q4_gemm": True}, ("q4_gemm",)),
+        # the GEMMs swap in forward_others_helion, which the attention swap exports
+        ("8da4w", {"q4_gemm": True}, ("attention", "q4_gemm")),
         ("8da4w", {"q4_gemm": True, "attention": True}, ("attention", "q4_gemm")),
         ("nvfp4", {"helion": True}, ("attention",)),
         ("nvfp4", {"attention": True}, ("attention",)),
@@ -49,16 +50,93 @@ def test_the_q4_gemm_swap_needs_an_8da4w_checkpoint(checkpoint, name):
         ("nvfp4", (), None, "muse-glimmer-nvfp4-128K-text-solo-cuda"),
         ("gguf", ("attention",), "sm120", f"{VARIANT}-helion-sm120"),
         ("gguf", ("attention",), "sm89", f"{VARIANT}-helion-sm89"),
-        ("8da4w", ("attention", "q4_gemm"), "sm120", f"{TORCHAO_VARIANT}-helion-sm120"),
-        ("8da4w", ("attention", "q4_gemm"), "sm89", f"{TORCHAO_VARIANT}-helion-sm89"),
         ("nvfp4", ("attention",), "sm120", f"{NVFP4_VARIANT}-helion-sm120"),
-        # some of an 8da4w checkpoint's swaps: the variant says which
-        ("8da4w", ("attention",), "sm120", f"{TORCHAO_VARIANT}-helion-attention-sm120"),
-        ("8da4w", ("q4_gemm",), "sm89", f"{TORCHAO_VARIANT}-helion-q4-gemm-sm89"),
+        # an 8da4w export with Helion: a half of the fat .pte, which --merge names TORCHAO_VARIANT
+        ("8da4w", ("attention", "q4_gemm"), "sm89", f"{TORCHAO_VARIANT}-half-sm89"),
+        ("8da4w", ("attention", "q4_gemm"), "sm120", f"{TORCHAO_VARIANT}-half-sm120"),
     ],
 )
 def test_variant_names_the_checkpoint_and_the_helion_architecture(checkpoint, swaps, architecture, expected):
     assert EXPORT["variant"](checkpoint, swaps, architecture) == expected
+
+
+@pytest.mark.parametrize(
+    ("checkpoint", "architecture", "expected"),
+    [
+        ("8da4w", "sm89", ("attention", "q4_gemm")),
+        # the fat .pte's RTX 5090 half: forward_others_helion compiles the default kernels
+        ("8da4w", "sm120", ()),
+        ("gguf", "sm120", ("attention",)),
+        ("gguf", "sm89", ("attention",)),
+    ],
+)
+def test_the_swaps_an_exports_log_must_count(checkpoint, architecture, expected):
+    swaps = EXPORT["requested_swaps"](checkpoint, helion=True)
+    assert EXPORT["expected_swaps"](checkpoint, swaps, architecture) == expected
+
+
+def test_the_fat_8da4w_pte_takes_the_rtx_4090s_helion_kernels():
+    assert EXPORT["HELION_8DA4W_CAPABILITY"] == (8, 9) and EXPORT["HELION_8DA4W_ARCHITECTURE"] == "sm89"
+    assert EXPORT["FAT_8DA4W_HALVES"] == ("sm120", "sm89")
+
+
+def test_the_rtx_5090_half_fails_if_it_swapped_a_call():
+    counts = EXPORT["swap_counts"](LOG)
+    with pytest.raises(RuntimeError, match="keep on the default kernels"):
+        EXPORT["check_swaps"](("attention", "q4_gemm"), counts, expected=())
+    EXPORT["check_swaps"](("attention", "q4_gemm"), EXPORT["swap_counts"]([]), expected=())
+
+
+def half(architecture, **changes):
+    """A half's provenance.json, as export writes it."""
+    record = {
+        "source_format": "torchao-8da4w", "source_files": [{"file": "model.pt", "sha256": "c"}],
+        "executorch_repository": "r", "executorch_revision": "e", "export_module": EXPORT["MODULE"],
+        "activation_dtype": "bfloat16", "max_context_len": 131072, "max_step_tokens": 512, "kv_layout": "sequence",
+        "max_cells": None, "max_kv_seqs": 16, "forward_sizes": [1, 4], "kv_cache_dtype": "bf16",
+        "torch_version": "2.15.0+cu132", "cuda_version": "13.2", "fat_half": architecture,
+        "helion": {"architecture": "sm89", "compute_capability": [8, 9],
+                   "swaps": {"attention": {"sliding": 39}, "q4_gemm": {"q4_zpf16_a8_gemm_prefill": 156}}
+                   if architecture == "sm89" else {}},
+        "artifacts": [{"file": f"half-{architecture}.pte", "sha256": architecture},
+                      {"file": "aoti_cuda_blob.ptd", "sha256": "w"}],
+    }
+    return {**record, **changes}
+
+
+def test_the_fat_pte_merges_an_rtx_5090_half_and_an_rtx_4090_half():
+    EXPORT["check_fat_halves"]([half("sm120"), half("sm89")])
+    with pytest.raises(ValueError, match="sm120 and an sm89 half"):
+        EXPORT["check_fat_halves"]([half("sm89"), half("sm89")])
+    with pytest.raises(ValueError, match="differ in torch_version"):
+        EXPORT["check_fat_halves"]([half("sm120", torch_version="2.15.0+cu134"), half("sm89")])
+    with pytest.raises(ValueError, match="differ in source_files"):
+        EXPORT["check_fat_halves"]([half("sm120", source_files=[]), half("sm89")])
+    no_swaps = half("sm89")
+    no_swaps["helion"] = {**no_swaps["helion"], "swaps": {}}
+    with pytest.raises(ValueError, match="sm89 half swapped no call"):
+        EXPORT["check_fat_halves"]([half("sm120"), no_swaps])
+
+
+def test_the_merge_takes_the_rtx_4090_half_first_and_one_ptd_when_they_match(tmp_path):
+    halves = [tmp_path / "a", tmp_path / "b"]
+    command = EXPORT["merge_command"](halves, [half("sm120"), half("sm89")], tmp_path / "fat", "fat")
+    assert command[1:3] == ["-m", "executorch.backends.cuda.merge_ptes"]
+    assert command[3:] == [
+        "--input-pte", str(tmp_path / "b/half-sm89.pte"), "--input-ptd", str(tmp_path / "b/aoti_cuda_blob.ptd"),
+        "--input-pte", str(tmp_path / "a/half-sm120.pte"), "--input-ptd", str(tmp_path / "b/aoti_cuda_blob.ptd"),
+        "--output-pte", str(tmp_path / "fat/fat.pte"), "--output-ptd", str(tmp_path / "fat/aoti_cuda_blob.ptd"),
+    ]
+    differs = half("sm120")
+    differs["artifacts"][1] = {"file": "aoti_cuda_blob.ptd", "sha256": "other"}
+    command = EXPORT["merge_command"](halves, [differs, half("sm89")], tmp_path / "fat", "fat")
+    assert str(tmp_path / "a/aoti_cuda_blob.ptd") in command
+
+
+def test_the_q4_gemm_swap_is_passed_to_export_solo_not_set_in_the_environment():
+    source = (ROOT / "packaging/export_cuda.py").read_text()
+    assert "--helion-q4-gemm" in source and "--helion-capability" in source
+    assert "EXECUTORCH_CUDA_HELION_Q4_ZPF16_A8_KERNEL_MODE" not in source
 
 
 @pytest.mark.parametrize("capability", [(12, 0), (12, 1)])
@@ -203,6 +281,8 @@ def test_an_nvfp4_export_fails_unless_its_global_layers_swap():
 def test_an_export_fails_when_a_requested_swap_swapped_nothing():
     counts = EXPORT["swap_counts"](LOG[:2])
     EXPORT["check_swaps"](("attention",), counts)
+    with pytest.raises(RuntimeError, match="keep on the default kernels"):
+        EXPORT["check_swaps"](("attention",), EXPORT["swap_counts"](LOG))
     with pytest.raises(RuntimeError, match=r"--helion-q4-gemm: its log has no 'helion_q4_zpf16_a8_swap"):
         EXPORT["check_swaps"](("attention", "q4_gemm"), counts)
     with pytest.raises(RuntimeError, match="--helion-attention"):

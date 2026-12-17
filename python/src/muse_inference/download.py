@@ -106,8 +106,7 @@ def _check_cuda_capability(source: ModelSource, export: str) -> None:
     exported = tuple(int(part) for part in source.cuda_capability.split("."))
     print(
         f"muse-inference: {export} carries Helion kernels for compute capability {describe_capability(exported)}, "
-        f"and this GPU's is {describe_capability(local)}: it serves with its default kernels. "
-        "Choose the variant for this GPU's architecture with --variant.",
+        f"and this GPU's is {describe_capability(local)}: it serves with its default kernels on this GPU.",
         file=sys.stderr,
     )
 

@@ -101,7 +101,7 @@ python packaging/export_cuda.py --checkpoint models/Muse-Glimmer-30B-KQuant-17GB
 muse-inference serve --model dist/models/muse-glimmer-k-quant-17G-128K-text-solo-cuda-helion-sm120
 ```
 
-The export runs Helion's kernels on GPUs of its own architecture only: its name ends in `-helion-sm120` (RTX 5090) or `-helion-sm89` (RTX 4090). `serve --no-helion-attention` keeps the default attention. See [Helion kernels](.github/RELEASING.md#helion-kernels-rtx-5090-and-rtx-4090) for the options and requirements.
+An export runs Helion's kernels on GPUs of its export GPU's architecture only, and its default kernels elsewhere. The 8da4w export is one fat `.pte` for both GPUs, merged (`--merge`) from a half exported on each; a GGUF export's name ends in `-helion-sm120` (RTX 5090) or `-helion-sm89` (RTX 4090). `serve --no-helion-attention` keeps the default attention. See [Helion kernels](.github/RELEASING.md#helion-kernels-rtx-5090-and-rtx-4090) for the options and requirements.
 
 </details>
 

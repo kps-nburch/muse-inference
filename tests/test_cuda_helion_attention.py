@@ -94,7 +94,7 @@ def test_serving_on_another_gpu_architecture_is_explained(
     if warned:
         exported = "12.0 (RTX 5090 / 5080)" if pte == "sm120" else "8.9 (RTX 4090)"
         assert f"compute capability {exported}, and this GPU's is {local[0]}.{local[1]}" in message
-        assert "default attention" in message
+        assert "default kernels on this GPU" in message
 
 
 @pytest.mark.parametrize(

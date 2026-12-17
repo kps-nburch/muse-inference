@@ -2,8 +2,10 @@
 
 The checkpoint is the pinned 17G GGUF, or a TorchAO PTQ checkpoint directory:
 8da4w, or NVFP4 (exported with NVFP4 KV, on an SM120 GPU). On an SM120 or SM89
-GPU the export can carry Helion kernels (--helion and the --helion-* options), as
-its own variant per GPU architecture.
+GPU the export can carry Helion kernels (--helion and the --helion-* options): a
+GGUF export as its own variant per GPU architecture, an NVFP4 export on the RTX
+5090; an 8da4w export as one half of a fat .pte, which --merge assembles from an
+RTX 5090 half and an RTX 4090 half.
 """
 
 from __future__ import annotations
@@ -57,15 +59,34 @@ MODULE = "executorch.examples.models.muse_glimmer.export.export_solo"
 
 # Helion is needed at export only: its ahead-of-time C export compiles the
 # kernels into the program's AOTInductor library, so serving needs no Helion.
-# They are compiled for the export GPU's compute capability: each architecture
-# is its own variant, and the worker runs forward_others_helion only on a GPU of
-# the capability the program records (get_helion_attention_capability),
-# forward_others elsewhere.
+# They are compiled for the export GPU's compute capability, and the worker runs
+# forward_others_helion only on a GPU of the capability the program records
+# (get_helion_attention_capability), forward_others elsewhere. So:
+# - the 8da4w export is one fat .pte for the RTX 4090 and the RTX 5090, each GPU's
+#   CUDA libraries merged (ExecuTorch's backends/cuda/merge_ptes.py) from two
+#   halves exported with --helion-capability 8.9 (HELION_8DA4W_CAPABILITY): on an
+#   RTX 4090 forward_others_helion takes Helion's kernels, on the 5090 the same
+#   method compiles the default ones, so the programs match outside their CUDA
+#   libraries. The worker runs forward_others_helion on the 4090 and
+#   forward_others on the 5090, each from its native library;
+# - an NVFP4 export runs on the RTX 5090 only, its Helion variant ...-helion-sm120;
+# - a GGUF export's Helion variant is per architecture (...-helion-sm120, -sm89).
 HELION_REQUIREMENT = "helion[cute]==1.6.4"
 # ExecuTorch's lowering refuses an older Helion, and 1.6.4 development builds.
 HELION_MIN_VERSION = (1, 6, 4)
 HELION_ARCHITECTURES = {(12, 0): "sm120", (8, 9): "sm89"}
 HELION_GPUS = {(12, 0): "RTX 5090 / 5080", (8, 9): "RTX 4090"}
+HELION_8DA4W_CAPABILITY = (8, 9)
+HELION_8DA4W_ARCHITECTURE = HELION_ARCHITECTURES[HELION_8DA4W_CAPABILITY]
+# The two halves of the fat 8da4w .pte, by the GPU each is exported on.
+FAT_8DA4W_HALVES = ("sm120", "sm89")
+MERGE_MODULE = "executorch.backends.cuda.merge_ptes"
+# What the halves must share: the program and its weights.
+FAT_8DA4W_SHARED = (
+    "source_format", "source_files", "executorch_repository", "executorch_revision", "export_module",
+    "activation_dtype", "max_context_len", "max_step_tokens", "kv_layout", "max_cells", "max_kv_seqs",
+    "forward_sizes", "kv_cache_dtype", "torch_version", "cuda_version",
+)
 # Each swap, by the logger whose line "<logger>: <kind>=<n>, ..." counts the
 # calls it swapped in a method:
 # - attention: export_solo --helion-attention also exports forward_others_helion,
@@ -76,10 +97,11 @@ HELION_GPUS = {(12, 0): "RTX 5090 / 5080", (8, 9): "RTX 4090"}
 #   export's global layers, on Helion's NVFP4 mode in a program of several
 #   sequences.
 # - q4_gemm: an 8da4w checkpoint's int4 x int8 (q4_zpf16_a8) prefill GEMMs on
-#   Helion's kernels in every method (helion/q4_zpf16_a8_swap.py), selected for
-#   the export by HELION_Q4_GEMM_ENV; it has no serve-time switch.
+#   Helion's kernels (helion/q4_zpf16_a8_swap.py) in forward_others_helion only:
+#   export_solo --helion-q4-gemm, which implies --helion-attention. forward_others
+#   keeps the Triton kernels, so the helion_attention setting and the run-time
+#   capability check cover both swaps.
 HELION_SWAPS = {"attention": "helion_attention_swap", "q4_gemm": "helion_q4_zpf16_a8_swap"}
-HELION_Q4_GEMM_ENV = "EXECUTORCH_CUDA_HELION_Q4_ZPF16_A8_KERNEL_MODE"
 SWAP_COUNTS = re.compile(rf"\b({'|'.join(HELION_SWAPS.values())}): (\w+=\d+(?:, \w+=\d+)*)\s*$")
 
 
@@ -87,13 +109,14 @@ def requested_swaps(
     checkpoint: str, *, helion: bool = False, attention: bool = False, q4_gemm: bool = False
 ) -> tuple[str, ...]:
     """The Helion swaps of an export of a checkpoint (a VARIANTS key); --helion is every swap
-    the checkpoint has."""
+    the checkpoint has, and the GEMMs' swap, in forward_others_helion, needs the attention's."""
     if q4_gemm and checkpoint != "8da4w":
         raise ValueError(
             "--helion-q4-gemm swaps the int4 x int8 linears of a TorchAO 8da4w checkpoint; "
             f"the {'GGUF' if checkpoint == 'gguf' else checkpoint.upper()} checkpoint has none"
         )
-    wanted = {"attention": helion or attention, "q4_gemm": q4_gemm or (helion and checkpoint == "8da4w")}
+    q4_gemm = q4_gemm or (helion and checkpoint == "8da4w")
+    wanted = {"attention": helion or attention or q4_gemm, "q4_gemm": q4_gemm}
     return tuple(swap for swap in HELION_SWAPS if wanted[swap])
 
 
@@ -122,12 +145,28 @@ def helion_architecture(capability: Sequence[int]) -> str:
     return architecture
 
 
+def fat_half(checkpoint: str, swaps: Sequence[str]) -> bool:
+    """Whether the export is a half of the fat 8da4w .pte (an 8da4w export with Helion)."""
+    return checkpoint == "8da4w" and bool(swaps)
+
+
+def expected_swaps(checkpoint: str, swaps: Sequence[str], architecture: str | None) -> tuple[str, ...]:
+    """The swaps an export's log must count: the requested ones, but none in the fat 8da4w .pte's
+    RTX 5090 half, whose forward_others_helion compiles the default kernels."""
+    if fat_half(checkpoint, swaps) and architecture != HELION_8DA4W_ARCHITECTURE:
+        return ()
+    return tuple(swaps)
+
+
 def variant(checkpoint: str = "gguf", swaps: Sequence[str] = (), architecture: str | None = None) -> str:
     """The export's name: its checkpoint, and with Helion kernels their GPU architecture and, when
-    the export has some of the checkpoint's swaps only, which."""
+    the export has some of the checkpoint's swaps only, which. An 8da4w export with Helion is a half
+    of the fat .pte (-half-sm120, -half-sm89), and --merge names the fat .pte after the checkpoint."""
     name = VARIANTS[checkpoint]
     if not swaps:
         return name
+    if fat_half(checkpoint, swaps):
+        return f"{name}-half-{architecture}"
     if tuple(swaps) == requested_swaps(checkpoint, helion=True):
         return f"{name}-helion-{architecture}"
     return f"{name}-helion-{'-'.join(swap.replace('_', '-') for swap in swaps)}-{architecture}"
@@ -182,9 +221,16 @@ def swap_counts(lines: Iterable[str]) -> dict[str, dict[str, int]]:
     return counts
 
 
-def check_swaps(swaps: Sequence[str], counts: dict[str, dict[str, int]], *, nvfp4_kv: bool = False) -> None:
+def check_swaps(
+    swaps: Sequence[str], counts: dict[str, dict[str, int]], *, nvfp4_kv: bool = False, expected: Sequence[str] | None = None
+) -> None:
     """Fail an export in which a requested swap swapped no call, or, with NVFP4 KV, the attention
-    swap no global layer."""
+    swap no global layer; or one that swapped calls it should not (expected_swaps)."""
+    expected = tuple(swaps) if expected is None else tuple(expected)
+    unexpected = {HELION_SWAPS[swap]: counts[swap] for swap in HELION_SWAPS if swap not in expected and counts[swap]}
+    if unexpected:
+        raise RuntimeError(f"The export swapped calls it should keep on the default kernels: {unexpected}")
+    swaps = expected
     empty = [swap for swap in swaps if not sum(counts[swap].values())]
     if empty:
         raise RuntimeError(
@@ -322,12 +368,11 @@ def export(
         if nvfp4_attn_act is not None:
             raise ValueError("--nvfp4-attn-act is an option of NVFP4 checkpoints")
     capability = tuple(torch.cuda.get_device_capability())
-    architecture = helion_record = None
+    architecture = None
     if helion or helion_attention or helion_q4_gemm:
-        if (helion or helion_attention) and kv_layout != "sequence":
+        if kv_layout != "sequence":
             raise ValueError("--helion-attention needs --kv-layout sequence")
         architecture = helion_architecture(capability)
-        helion_record = helion_provenance()
     acquisition = runpy.run_path(str(ROOT / "packaging/source.py"))
     source = acquisition["source_checkout"]()
     metadata = acquisition["source_metadata"]()
@@ -342,6 +387,10 @@ def export(
     prepare_sdk(source, env)
     scheme = torchao_scheme(checkpoint, cwd=source, env=env) if torchao else "gguf"
     swaps = requested_swaps(scheme, **options)
+    half = fat_half(scheme, swaps)
+    expected = expected_swaps(scheme, swaps, architecture)
+    # Helion compiles kernels only where the export's log will count swaps.
+    helion_record = helion_provenance() if expected else None
     nvfp4 = scheme == "nvfp4"
     if nvfp4:
         check_nvfp4(capability, kv_layout)
@@ -354,8 +403,6 @@ def export(
     output.mkdir(parents=True, exist_ok=True)
     if any(output.glob("*.pte")) or any(output.glob("*.ptd")):
         raise ValueError(f"Export output already contains artifacts: {output}")
-    # Set either way, so the caller's environment cannot turn the swap on unrecorded.
-    env[HELION_Q4_GEMM_ENV] = "ON" if "q4_gemm" in swaps else "OFF"
     command = [
         sys.executable,
         "-u",
@@ -385,14 +432,15 @@ def export(
         "--forward-sizes",
         forward_sizes,
         *(["--kv-cache-dtype", NVFP4_KV_CACHE_DTYPE, "--nvfp4-attn-act", nvfp4_attn_act] if nvfp4 else []),
-        *(["--helion-attention"] if "attention" in swaps else []),
+        *(["--helion-q4-gemm"] if "q4_gemm" in swaps else ["--helion-attention"] if "attention" in swaps else []),
+        *(["--helion-capability", ".".join(map(str, HELION_8DA4W_CAPABILITY))] if half else []),
         "--output-dir",
         str(output),
     ]
     started = time.monotonic()
     print("+ " + shlex.join(command), flush=True)
     counts = swap_counts(run_export(command, cwd=source, env=env))
-    check_swaps(swaps, counts, nvfp4_kv=nvfp4)
+    check_swaps(swaps, counts, nvfp4_kv=nvfp4, expected=expected)
     pte = output / "model.pte"
     data = output / "aoti_cuda_blob.ptd"
     if not pte.is_file() or not data.is_file():
@@ -420,13 +468,16 @@ def export(
         "forward_sizes": sorted({int(n) for n in forward_sizes.split(",")}),
         "kv_cache_dtype": NVFP4_KV_CACHE_DTYPE if nvfp4 else "bf16",
         "nvfp4_attn_act": nvfp4_attn_act,
-        # The architecture its kernels run on, and the calls each swap took.
-        "helion": None if helion_record is None else {
-            **helion_record,
-            "architecture": architecture,
-            "compute_capability": list(capability),
-            "swaps": {swap: counts[swap] for swap in swaps},
+        # The architecture its kernels run on, and the calls each swap took. A half of the fat
+        # 8da4w .pte records the RTX 4090's capability either way; its RTX 5090 half carries none
+        # of Helion's kernels.
+        "helion": None if not swaps else {
+            **(helion_record or {}),
+            "architecture": HELION_8DA4W_ARCHITECTURE if half else architecture,
+            "compute_capability": list(HELION_8DA4W_CAPABILITY if half else capability),
+            "swaps": {swap: counts[swap] for swap in expected},
         },
+        "fat_half": architecture if half else None,
         "python_version": platform.python_version(),
         "torch_version": torch.__version__,
         "cuda_version": torch.version.cuda,
@@ -442,11 +493,82 @@ def export(
     return output
 
 
+def check_fat_halves(halves: Sequence[dict]) -> None:
+    """Refuse halves that do not make the fat 8da4w .pte: one per GPU of FAT_8DA4W_HALVES, the same
+    checkpoint, ExecuTorch, settings and stack (the merge needs one program outside the CUDA
+    libraries), and the RTX 4090 half's Helion swaps."""
+    found = sorted(half.get("fat_half") or "none" for half in halves)
+    if found != sorted(FAT_8DA4W_HALVES):
+        raise ValueError(f"The fat 8da4w .pte merges an {' and an '.join(FAT_8DA4W_HALVES)} half; found {found}")
+    for key in FAT_8DA4W_SHARED:
+        values = {json.dumps(half.get(key), sort_keys=True) for half in halves}
+        if len(values) > 1:
+            raise ValueError(f"The halves differ in {key}: {sorted(values)}")
+    helion = next(half["helion"] for half in halves if half["fat_half"] == HELION_8DA4W_ARCHITECTURE)
+    if not all(sum(counts.values()) for counts in helion["swaps"].values()) or not helion["swaps"]:
+        raise ValueError(f"The {HELION_8DA4W_ARCHITECTURE} half swapped no call: {helion['swaps']}")
+
+
+def merge_command(halves: Sequence[Path], provenances: Sequence[dict], output: Path, name: str) -> list[str]:
+    """merge_ptes' command line: the RTX 4090 half first (the fat .pte takes its weight keys and
+    .ptd), each half's .ptd, or the first's when they are the same file content."""
+    order = sorted(range(len(halves)), key=lambda i: provenances[i]["fat_half"] != HELION_8DA4W_ARCHITECTURE)
+    datas = []
+    for i in order:
+        pte, data = (info for info in provenances[i]["artifacts"])
+        datas.append((halves[i] / pte["file"], halves[i] / data["file"], data["sha256"]))
+    shared = len({sha for _, _, sha in datas}) == 1
+    command = [sys.executable, "-m", MERGE_MODULE]
+    for pte, data, _ in datas:
+        command += ["--input-pte", str(pte), "--input-ptd", str(datas[0][1] if shared else data)]
+    return command + ["--output-pte", str(output / f"{name}.pte"), "--output-ptd", str(output / "aoti_cuda_blob.ptd")]
+
+
+def merge(halves: Sequence[Path], output: Path | None = None) -> Path:
+    """Merge the fat 8da4w .pte from its halves (dist/models/<variant>-half-sm120 and -half-sm89);
+    returns the output directory (default: dist/models/<variant>)."""
+    halves = [half.expanduser().resolve() for half in halves]
+    provenances = [json.loads((half / "provenance.json").read_text()) for half in halves]
+    check_fat_halves(provenances)
+    name = VARIANTS["8da4w"]
+    output = (output or ROOT / "dist/models" / name).expanduser().resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    if any(output.glob("*.pte")) or any(output.glob("*.ptd")):
+        raise ValueError(f"Merge output already contains artifacts: {output}")
+    acquisition = runpy.run_path(str(ROOT / "packaging/source.py"))
+    source = acquisition["source_checkout"]()
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(source / "src")
+    prepare_sdk(source, env)
+    command = merge_command(halves, provenances, output, name)
+    print("+ " + shlex.join(command), flush=True)
+    subprocess.run(command, cwd=source, env=env, check=True)
+    sm89 = next(p for p in provenances if p["fat_half"] == HELION_8DA4W_ARCHITECTURE)
+    provenance = {
+        **{key: sm89.get(key) for key in FAT_8DA4W_SHARED},
+        "backend": "cuda",
+        "helion": sm89["helion"],
+        "cuda_architectures": sorted(p["fat_half"] for p in provenances),
+        "halves": [
+            {"directory": half.name, "fat_half": p["fat_half"], "gpu": p.get("gpu"), "artifacts": p["artifacts"]}
+            for half, p in zip(halves, provenances)
+        ],
+        "merge_command": command[1:],
+        "artifacts": [file_info(output / f"{name}.pte"), file_info(output / "aoti_cuda_blob.ptd")],
+    }
+    (output / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+    print(f"Merged {output}", flush=True)
+    return output
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--checkpoint", type=Path, required=True,
+    parser.add_argument("--checkpoint", type=Path,
                         help="The pinned 17G GGUF file, or a TorchAO 8da4w or NVFP4 checkpoint directory "
                              "(model.pt and params.json)")
+    parser.add_argument("--merge", type=Path, nargs="+", metavar="HALF",
+                        help="Merge the fat 8da4w .pte from its two halves (the --helion exports of an "
+                             "8da4w checkpoint on an RTX 5090 and an RTX 4090) instead of exporting")
     parser.add_argument("--output-dir", type=Path, help="Default: dist/models/<variant>")
     parser.add_argument("--forward-sizes", default="1,4", help="Static batch sizes; default matches CI's smaller configuration")
     parser.add_argument("--kv-layout", choices=("sequence", "cell"), default="sequence",
@@ -461,8 +583,11 @@ if __name__ == "__main__":
     kernels = parser.add_argument_group(
         "Helion kernels",
         f"Export only, with {HELION_REQUIREMENT}, on an SM120 (RTX 5090 / 5080) or SM89 (RTX 4090) "
-        "GPU: the kernels run on GPUs of the export GPU's architecture, which the variant names "
-        "(for example ...-cuda-helion-sm120).",
+        "GPU: the kernels run on GPUs of the export GPU's architecture. An 8da4w export with Helion is "
+        "a half of the fat .pte (...-half-sm120 from an RTX 5090, with the default kernels; "
+        "...-half-sm89 from an RTX 4090, with Helion's), which --merge assembles; NVFP4 runs on the "
+        "RTX 5090 (...-helion-sm120); a GGUF export's variant names the architecture "
+        "(...-helion-sm120, -sm89).",
     )
     kernels.add_argument("--helion", action="store_true",
                          help="Every Helion swap the checkpoint has: --helion-attention, and for an 8da4w "
@@ -471,9 +596,15 @@ if __name__ == "__main__":
                          help="Also export forward_others_helion, the prefill method with its attention on "
                               "Helion's kernels, which the server runs unless helion_attention is off")
     kernels.add_argument("--helion-q4-gemm", action="store_true",
-                         help="Run an 8da4w checkpoint's int4 x int8 prefill GEMMs on Helion's kernels, in "
-                              "every method (no serve-time switch)")
+                         help="Run an 8da4w checkpoint's int4 x int8 prefill GEMMs on Helion's kernels in "
+                              "forward_others_helion (implies --helion-attention); forward_others keeps "
+                              "the default kernels")
     args = parser.parse_args()
+    if args.merge:
+        merge(args.merge, args.output_dir)
+        sys.exit(0)
+    if args.checkpoint is None:
+        parser.error("--checkpoint is required unless --merge")
     if args.max_kv_seqs < 1 or args.max_cells < 2:
         parser.error("--max-kv-seqs must be positive and --max-cells must leave a padding cell")
     # An 8da4w or NVFP4 directory is told apart in the export environment; a file is the GGUF.
