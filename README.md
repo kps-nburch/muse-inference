@@ -87,7 +87,7 @@ A `.ptn` model reads images through a separate vision package, a `.ptn` exported
 muse-inference serve --model /path/to/model.ptn --native-vision-ptn /path/to/vision.ptn
 ```
 
-The launcher refuses a vision package whose recorded source differs from the model's. DFlash stays on with images when the installed launcher supports it; otherwise `serve` turns it off and prints one line. The ExecuTorch revision this release is built from does not serve images with `.ptn` models yet: until it is updated, `serve` stops with "This installation cannot serve images with .ptn models: its launcher has no native vision support." Text-only serving is unaffected.
+The launcher refuses a vision package whose recorded source differs from the model's. DFlash stays on with images when the installed launcher supports it; otherwise `serve` turns it off and prints one line. A conversation holds one image: to ask about another, send it without the earlier `image_url` part.
 
 </details>
 
