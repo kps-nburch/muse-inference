@@ -56,6 +56,11 @@ muse-inference serve
 
 The server listens at `http://127.0.0.1:8000`.
 
+On the CPU (`--native-device cpu`, or no GPU), a `.ptn` model is served with half as many threads as there are
+CPUs the server may run on, at least one. On a multi-socket host, pin its CPUs and memory to one
+socket (`numactl --cpunodebind=N --membind=N`) or set `--native-cpu-threads`. A model file already cached in
+another socket's memory stays there until its cache is dropped, and decoding reads every weight from it.
+
 ## Other setup options
 
 <details>

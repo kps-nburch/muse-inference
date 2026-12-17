@@ -70,11 +70,32 @@ def native_device(settings: Settings) -> str:
     return "cpu"
 
 
+def available_cpus() -> int:
+    """CPUs this process may run on: its CPU affinity where the platform has one, else the CPU count."""
+    try:
+        return len(os.sched_getaffinity(0)) or 1
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
+def default_cpu_threads() -> tuple[int, str]:
+    """Half the CPUs this process may run on, at least one; and the line to log."""
+    cpus = available_cpus()
+    threads = max(1, cpus // 2)
+    return threads, (f"Serving on the CPU with {threads} threads, half of the {cpus} CPUs this process may use; "
+                     "--native-cpu-threads overrides it.")
+
+
 def native_options(settings: Settings, device: str) -> list[str]:
     # Unquantized KV is the launcher's own choice per device: F16 on a GPU, F32 on the CPU.
     options = ["--native-device", device]
-    if settings.native_cpu_threads:
-        options.extend(["--native-cpu-threads", str(settings.native_cpu_threads)])
+    threads = settings.native_cpu_threads
+    if not threads and device == "cpu":
+        # Without a count the engine keeps ggml's 4 threads, several times slower on a many-core host.
+        threads, line = default_cpu_threads()
+        print(line, file=sys.stderr)
+    if threads:
+        options.extend(["--native-cpu-threads", str(threads)])
     if settings.native_kv_storage == "q4_1":
         supported = native_kv_q4_1_supported()
         if supported is not True:
