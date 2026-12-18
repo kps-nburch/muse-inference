@@ -129,6 +129,10 @@ muse-inference serve pi
 Replace `pi` with `omp`, `hermes`, or `opencode` as needed.
 Quitting the agent stops the server.
 
+<img src="img/pi-offline-demo.webp" alt="With Wi-Fi off, Pi uses muse-inference to build an interactive neural network playground.">
+
+[Link to the video](docs/pi-offline-demo.mp4?raw=1)
+
 ### 2. Chat in your browser
 
 Install [Open WebUI](https://openwebui.com/) with [uv](https://docs.astral.sh/uv/getting-started/installation/), then launch it:
