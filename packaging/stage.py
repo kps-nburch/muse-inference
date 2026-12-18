@@ -81,11 +81,13 @@ def stb_directory(build: Path) -> Path:
     return stb
 
 
-def stage(source: Path, worker_dir: Path, *, editable: bool = False) -> None:
+def stage(
+    source: Path, worker_dir: Path, *, editable: bool = False, ffmpeg_prefix: Path | None = None
+) -> None:
     # Validate the entire replacement before touching an existing editable install.
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=PACKAGE) as temporary:
         staged = Path(temporary)
-        revision = _stage(source, worker_dir, staged, editable=editable)
+        revision = _stage(source, worker_dir, staged, editable=editable, ffmpeg_prefix=ffmpeg_prefix)
         for name in ("_vendor", "_native"):
             destination = PACKAGE / name
             if destination.exists():
@@ -126,7 +128,9 @@ def rocm_provenance(payload: Path) -> dict:
     return metadata
 
 
-def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool) -> str:
+def _stage(
+    source: Path, worker_dir: Path, package: Path, *, editable: bool, ffmpeg_prefix: Path | None = None
+) -> str:
     acquisition = runpy.run_path(str(ROOT / "packaging/source.py"))
     linux = platform.system() == "Linux"
     rocm = linux and os.environ.get("MUSE_INFERENCE_NATIVE_BACKEND") == "rocm"
@@ -155,6 +159,9 @@ def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool) -> 
         metadata["backend"] = "cuda"
         metadata["cuda_version"] = "13.2"
         metadata["cuda_architectures"] = os.environ.get("TORCH_CUDA_ARCH_LIST", "native")
+        if ffmpeg_prefix is not None:
+            ffmpeg = runpy.run_path(str(ROOT / "packaging/ffmpeg.py"))
+            metadata["ffmpeg_version"] = ffmpeg["VERSION"]
     artifacts = [worker] if linux else [worker, worker_dir / "mlx.metallib"]
     for path in artifacts:
         if not path.is_file():
@@ -262,5 +269,8 @@ def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool) -> 
             raise ValueError(f"Missing CUDA redistribution license: {eula}")
         notices.append(f"--- CUDA Toolkit EULA ---\n\n{eula.read_text()}\n")
         notices.extend(gcc_runtime_notices((native / "libgomp.so.1").is_file()))
+        if ffmpeg_prefix is not None:
+            shutil.copy2(ffmpeg_prefix / ffmpeg["ARCHIVE"], native)
+            notices.extend(ffmpeg["notices"](ffmpeg_prefix))
     (native / "THIRD_PARTY_NOTICES").write_text("\n".join(notices))
     return revision

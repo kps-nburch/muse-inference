@@ -301,6 +301,41 @@ def test_linux_backend_must_be_cuda_or_rocm(monkeypatch):
         build["main"]()
 
 
+def test_cuda_video_is_enabled_only_with_the_ffmpeg_decoder(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    ffmpeg = runpy.run_path(str(root / "packaging/ffmpeg.py"))
+    decoder = tmp_path / "examples/models/muse-glimmer/runtime/engine/muse_glimmer_video_ffmpeg.cpp"
+    assert not ffmpeg["supports_mp4"](tmp_path)
+    decoder.parent.mkdir(parents=True)
+    decoder.touch()
+    assert ffmpeg["supports_mp4"](tmp_path)
+    options = ffmpeg["cmake_options"](tmp_path / "ffmpeg")
+    assert "-DMUSE_GLIMMER_USE_FFMPEG=ON" in options
+    assert options[-4:] == [
+        f"-DFFMPEG_{name}_LIBRARY:FILEPATH={tmp_path}/ffmpeg/lib/lib{name}.so"
+        for name in ("avformat", "avcodec", "swscale", "avutil")
+    ]
+
+
+def test_cuda_video_wheel_must_link_ffmpeg_and_include_its_source_notice(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    ffmpeg = runpy.run_path(str(root / "packaging/ffmpeg.py"))
+    check = runpy.run_path(str(root / "packaging/check_wheel.py"))["check_cuda_ffmpeg"]
+    worker = tmp_path / "muse_glimmer_batching_worker"
+    provenance = {"backend": "cuda", "ffmpeg_version": ffmpeg["VERSION"]}
+    libs = ["libavformat.so.62", "libavcodec-aaaa1234.so.62", "libswscale.so.9", "libavutil.so.60"]
+    linux = {"needed": lambda _: libs}
+    with pytest.raises(ValueError, match="corresponding FFmpeg source archive"):
+        check(worker, provenance, ffmpeg["URL"], linux)
+    (tmp_path / ffmpeg["ARCHIVE"]).write_bytes(b"source")
+    check(worker, provenance, ffmpeg["URL"], linux)
+    with pytest.raises(ValueError, match="third-party notices"):
+        check(worker, provenance, "", linux)
+    libs.pop()
+    with pytest.raises(ValueError, match="does not link libavutil"):
+        check(worker, provenance, ffmpeg["URL"], linux)
+
+
 @pytest.mark.parametrize(("backend", "system", "suffix"), [
     ("rocm", "Linux", "+rocm10.0"), ("cuda", "Linux", ""), (None, "Linux", ""),
     # Only Linux builds read the backend variable; a Mac build stays the Metal wheel.
