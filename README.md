@@ -131,7 +131,7 @@ Quitting the agent stops the server.
 
 <img src="img/pi-offline-demo.webp" alt="With Wi-Fi off, Pi uses muse-inference to build an interactive neural network playground.">
 
-[Watch the original 53-second recording (1080p60 MP4)](docs/pi-offline-demo.mp4?raw=1)
+[Link to the video](docs/pi-offline-demo.mp4?raw=1)
 
 ### 2. Chat in your browser
 
