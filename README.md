@@ -54,27 +54,6 @@ muse-inference pull glimmer
 muse-inference serve
 ```
 
-`pull glimmer` selects a [Glimmer 1.5 checkpoint](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-ExecuTorch) for your platform. If the repository is private, sign in with `hf auth login` using an account with access.
-
-| Hardware | Default checkpoint | Download |
-| --- | --- | --- |
-| Apple silicon | `metal-int4-text` | 16.2 GB |
-| AMD ROCm or Linux x86-64 CPU with the ROCm wheel | `native-int4` (text and images) | 19.8 GB |
-| NVIDIA below SM80 | Unsupported | — |
-| NVIDIA SM80 through SM119 or unknown compute capability | `cuda-int4-text` | 16.5 GB |
-| NVIDIA SM120 (compute capability 12.0) | `cuda-nvfp4-text` | 17.6 GB |
-| NVIDIA SM121 or newer | Explicit selection required | — |
-
-CUDA selection uses the first device visible to the driver. Set `CUDA_VISIBLE_DEVICES` before pulling and serving to choose a GPU. NVFP4 requires SM120 exactly. INT4 requires SM80 or newer. On SM121 or newer, automatic selection stops before downloading. To select INT4 explicitly, run `muse-inference pull glimmer --variant cuda-int4-text`.
-
-The ROCm download includes the vision encoder and DFlash2 draft. The Mac and CUDA defaults are text-only. For image input on those platforms, select [Glimmer 1.0](https://ai.meta.com/research/publications/muse-glimmer-30b-an-on-device-agentic-model/) with `muse-inference pull 1.0`.
-
-The server listens at `http://127.0.0.1:8000`. Upgrading keeps your previous selection. To switch checkpoints, run the relevant `pull` command and restart the server.
-
-On the CPU (`--native-device cpu`, or no GPU), a `.ptn` model is served with half as many threads as there are
-CPUs the server may run on, at least one. On a multi-socket host, pin its CPUs and memory to one
-socket (`numactl --cpunodebind=N --membind=N`) or set `--native-cpu-threads`. A model file already cached in
-another socket's memory stays there until its cache is dropped, and decoding reads every weight from it.
 
 ## Other setup options
 
