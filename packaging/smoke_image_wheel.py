@@ -195,7 +195,7 @@ def check_default_worker(argv: list[str]) -> None:
     if selected is None or selected.path.stem != "muse-glimmer-k-quant-17G-131056-text-image-dflash2-cuda":
         raise ValueError("pull glimmer_1_0 did not select the 17G CUDA image-text DFlash2 checkpoint")
     expected = {
-        "--backend=cuda", "--dflash=true", "--dflash_n_draft=7", "--max_session_tokens=131056",
+        "--backend=cuda", "--dflash=true", "--dflash_n_draft=15", "--max_session_tokens=131056",
         f"--pte={selected.path}", f"--data_path={selected.path.with_name('aoti_cuda_blob.ptd')}",
         f"--pos_embed_path={selected.path.with_name('pos_embed.bin')}",
     }

@@ -117,12 +117,12 @@ def test_cuda_default_uses_pulled_model_and_server_defaults(tmp_path, monkeypatc
     model = tmp_path / "muse-glimmer-k-quant-17G-131056-text-image-dflash2-cuda.pte"
     monkeypatch.setattr(smoke.download, "default_model", lambda: SimpleNamespace(path=model))
     flags = [
-        "--backend=cuda", "--dflash=true", "--dflash_n_draft=7", "--max_session_tokens=131056",
+        "--backend=cuda", "--dflash=true", "--dflash_n_draft=15", "--max_session_tokens=131056",
         f"--pte={model}", f"--data_path={tmp_path / 'aoti_cuda_blob.ptd'}",
         f"--pos_embed_path={tmp_path / 'pos_embed.bin'}",
     ]
     smoke.check_default_worker(flags)
-    for flag in ("--dflash=true", "--dflash_n_draft=7", f"--pte={model}"):
+    for flag in ("--dflash=true", "--dflash_n_draft=15", f"--pte={model}"):
         with pytest.raises(ValueError, match="missing"):
             smoke.check_default_worker([f for f in flags if f != flag])
 

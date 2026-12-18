@@ -547,6 +547,21 @@ def test_cli_draft_turns_dflash_on_unless_disabled(tmp_path, monkeypatch, extra,
     assert settings.dflash is dflash and settings.dflash_draft == str(draft)
 
 
+@pytest.mark.parametrize(("extra", "drafts"), [([], 15), (["--dflash-n-draft", "7"], 7)])
+def test_local_ptn_on_linux_takes_the_cuda_table_draft_count(tmp_path, monkeypatch, extra, drafts):
+    """[backends.cuda] applies on any Linux host: a local .ptn served with its draft and no pulled
+    selection gets that table's dflash_n_draft unless an option sets one."""
+    monkeypatch.setattr(runtime.platform, "system", lambda: "Linux")
+    model = tmp_path / "glimmer.ptn"
+    model.write_bytes(b"ptn")
+    (tmp_path / "dflash.ptn").write_bytes(b"draft")
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve", "--model", str(model), *extra]) == 0
+    settings = serve.call_args.args[1]
+    assert (settings.dflash, settings.dflash_n_draft) == (True, drafts)
+
+
 @pytest.fixture
 def drivers(tmp_path, monkeypatch):
     monkeypatch.setattr(platform, "system", lambda: "Linux")

@@ -234,7 +234,7 @@ def test_linux_1_0_pull_then_serve(hub, monkeypatch, capsys, quant, mode, vision
     assert chosen == model
     assert ("--dflash" in options) is dflash
     if dflash:
-        assert options[options.index("--dflash-n-draft") + 1] == "7"
+        assert options[options.index("--dflash-n-draft") + 1] == "15"
     assert options[options.index("--max-context") + 1] == ("131056" if dflash else "131072")
     assert options[options.index("--data-path") + 1] == str(model.with_name("aoti_cuda_blob.ptd"))
     assert ("--pos-embed-path" in options) is image
