@@ -28,6 +28,10 @@ on:
         description: Absolute local CUDA .pte or export directory (or configure MUSE_INFERENCE_CUDA_MODEL_PATH)
         type: string
         required: false
+      cuda-video-model-path:
+        description: Absolute local Glimmer 1.5 CUDA video export (or configure MUSE_INFERENCE_CUDA_VIDEO_MODEL_PATH)
+        type: string
+        required: false
       rocm-model-path:
         description: Absolute local ROCm .ptn or export directory (or configure MUSE_INFERENCE_ROCM_MODEL_PATH)
         type: string
@@ -123,6 +127,7 @@ jobs:
     with:
       hardware-label: ${{ inputs.cuda-hardware-label || vars.MUSE_INFERENCE_CUDA_HARDWARE_LABEL }}
       model-path: ${{ inputs.cuda-model-path || vars.MUSE_INFERENCE_CUDA_MODEL_PATH }}
+      video-model-path: ${{ inputs.cuda-video-model-path || vars.MUSE_INFERENCE_CUDA_VIDEO_MODEL_PATH }}
     permissions:
       contents: read
       id-token: write

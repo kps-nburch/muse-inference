@@ -10,6 +10,10 @@ on:
         description: Absolute CUDA export directory on the Linux runner host
         type: string
         required: true
+      video-model-path:
+        description: Optional absolute Glimmer 1.5 CUDA video export to test H.264 MP4
+        type: string
+        required: false
 permissions:
   contents: read
   id-token: write
@@ -24,3 +28,4 @@ jobs:
       coordinated: false
       hardware-label: ${{ inputs.cuda-hardware-label || vars.MUSE_INFERENCE_CUDA_HARDWARE_LABEL }}
       model-path: ${{ inputs.model-path }}
+      video-model-path: ${{ inputs.video-model-path }}

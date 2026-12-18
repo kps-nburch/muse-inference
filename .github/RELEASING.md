@@ -310,6 +310,7 @@ Push a review branch containing these workflows, then:
 gh workflow run wheel.yml --ref YOUR_BRANCH \
   -f metal-model-path=/absolute/path/on/mac/metal-export \
   -f cuda-model-path=/absolute/path/on/linux/cuda-export \
+  -f cuda-video-model-path=/absolute/path/on/linux/glimmer-1.5-cuda-video-export \
   -f rocm-model-path=/absolute/path/on/rocm/model.ptn
 gh run list --workflow wheel.yml --branch YOUR_BRANCH
 python packaging/release_runner.py RUN_ID
@@ -337,6 +338,11 @@ For a tagged release, configure **all three** repository Actions variables:
 rehearsal can supply any path via its dispatch input instead. An absolute path is
 mandatory for each platform; the runner checks the export before compiling.
 PyPI-only promotion does not build or smoke-test, so it needs none of the paths.
+If the release includes a CUDA wheel, also set
+`MUSE_INFERENCE_CUDA_VIDEO_MODEL_PATH` to a local Glimmer 1.5 CUDA video export
+with its `aoti_cuda_blob.ptd` and `pos_embed.bin`. A coordinated build must pass
+the installed-wheel H.264 smoke before publishing. For a standalone CUDA build,
+pass `-f video-model-path=/absolute/path/to/glimmer-1.5-cuda-video-export` to run it.
 The separate CUDA image regression still tests the catalog's `pull` and `serve`
 semantics; it never supplies a missing path for the generic wheel smoke.
 

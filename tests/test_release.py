@@ -309,6 +309,17 @@ def test_workflow_requires_all_tests_before_publish():
     assert jobs["mac"]["uses"] == "./.github/workflows/mac_wheel.yml"
     assert jobs["linux"]["uses"] == "./.github/workflows/linux_wheel.yml"
     assert jobs["rocm"]["uses"] == "./.github/workflows/rocm_wheel.yml"
+    assert jobs["linux"]["with"]["video-model-path"] == (
+        "${{ inputs.cuda-video-model-path || vars.MUSE_INFERENCE_CUDA_VIDEO_MODEL_PATH }}"
+    )
+    cuda = yaml.load((ROOT / jobs["linux"]["uses"]).read_text(), Loader=yaml.BaseLoader)
+    preflight, = [step for step in cuda["jobs"]["build"]["steps"]
+                  if "packaging/smoke_video_wheel.py" in step.get("run", "")]
+    video, = [step for step in cuda["jobs"]["test"]["steps"]
+              if "packaging/smoke_video_wheel.py" in step.get("run", "")]
+    assert preflight["if"] == "inputs.coordinated || inputs.video-model-path != ''"
+    assert video["if"] == "matrix.python == '3.13' && (" + preflight["if"] + ")"
+    assert video["env"]["VIDEO_MODEL"] == preflight["env"]["VIDEO_MODEL"] == "${{ inputs.video-model-path }}"
     for job, backend in (("mac", "metal"), ("linux", "cuda"), ("rocm", "rocm")):
         key = f"{backend}-model-path"
         assert key in workflow["on"]["workflow_dispatch"]["inputs"]
