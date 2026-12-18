@@ -107,6 +107,34 @@ def test_video_part_rejects_invalid_inputs(tmp_path):
         Client.video_part(large)
 
 
+@pytest.mark.parametrize("body, visible", [
+    ({"error": {"message": "Video exceeds the resized-pixel limit. Trim or split the clip.",
+                "code": "invalid_argument"}}, "Trim or split the clip."),
+    ({"error": {"message": "Video exceeds the source-decode limit. Reduce frame rate.",
+                "code": "invalid_argument"}}, "Reduce frame rate."),
+    ({"error": {"message": "The 20 MiB limit applies across all media attachments.",
+                "code": "invalid_argument"}}, "across all media attachments"),
+    ({"error": {"message": "4096 token maximum. The request needs 4250 tokens.",
+                "code": "context_length_exceeded"}}, "4250 tokens"),
+    ({"error": {"message": "Invalid MP4."}}, "Invalid MP4."),
+    ({"error": "unknown error format"}, "400 Bad Request"),
+    (None, "400 Bad Request"),
+])
+def test_http_error_shows_server_message_and_preserves_response(monkeypatch, body, visible):
+    request = httpx.Request("POST", "http://127.0.0.1:8000/v1/chat/completions")
+    response = httpx.Response(400, request=request, **(
+        {"json": body} if body is not None else {"text": "non-JSON error"}
+    ))
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: response)
+
+    with pytest.raises(httpx.HTTPStatusError) as failure:
+        Client().generate("Describe the clip.", video=b"\x00\x00\x00\x0cftypisom")
+    assert visible in str(failure.value)
+    assert failure.value.request is request
+    assert failure.value.response is response
+    assert failure.value.response.status_code == 400
+
+
 def test_generate_returns_empty_string_for_reasoning_only_reply(monkeypatch):
     message = {"role": "assistant", "reasoning_content": "Let me think..."}
     reply = {"choices": [{"message": message, "finish_reason": "length"}]}

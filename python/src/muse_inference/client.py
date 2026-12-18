@@ -121,7 +121,20 @@ class Client:
                 "or check the client's base_url.",
                 request=error.request,
             ) from error
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as error:
+            try:
+                body = response.json()
+            except ValueError:
+                raise error from None
+            detail = body.get("error") if isinstance(body, dict) else None
+            message = detail.get("message") if isinstance(detail, dict) else None
+            if not isinstance(message, str) or not message.strip():
+                raise
+            raise httpx.HTTPStatusError(
+                f"{error}\nServer: {message.strip()}", request=error.request, response=response
+            ) from None
         completion = response.json()
         if self.timings:
             fields = []
