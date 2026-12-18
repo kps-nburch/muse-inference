@@ -52,7 +52,7 @@ def test_no_command_shows_quickstart_without_starting_a_server(monkeypatch, caps
     monkeypatch.setattr(runtime, "serve", serve)
     assert main([]) == 0
     output = capsys.readouterr()
-    assert "muse-inference pull glimmer_1_0" in output.out
+    assert "muse-inference pull glimmer\n" in output.out
     assert "muse-inference serve" in output.out
     assert not output.err
     serve.assert_not_called()
@@ -409,8 +409,8 @@ def test_invalid_configuration_is_rejected(tmp_path, setting):
 
 
 @pytest.mark.parametrize(("backend", "hint"), [
-    ("rocm", "Pass --model /path/to/model.ptn; the bundled catalog lists no .ptn yet."),
-    (None, "Run muse-inference pull glimmer_1_0 or pass --model /path/to/model.pte."),
+    ("rocm", "Run muse-inference pull glimmer or pass --model /path/to/model.ptn."),
+    (None, "Run muse-inference pull glimmer or pass --model /path/to/model.pte."),
 ])
 def test_serve_without_a_model_names_what_this_build_serves(monkeypatch, capsys, backend, hint):
     from muse_inference import download
@@ -637,13 +637,14 @@ def test_every_setting_is_compared_named_or_knowingly_reused_by_script_mode():
     assert not UNADVERTISED_SETTINGS & (advertised | address | reused)
 
 
-def test_a_bundled_1_5_tokenizer_offers_its_release_efforts():
-    # An explicit model path served with the 1.5 tokenizer offers xhigh, as its catalog profile does.
-    assert load_settings({"tokenizer": "tokenizers/glimmer_1_5"}).reasoning_efforts == ["low", "medium", "high", "xhigh"]
+def test_local_model_defaults_to_glimmer_1_5():
+    settings = load_settings({"model": "local.pte"})
+    assert settings.model_id == "glimmer_1_5"
+    assert settings.tokenizer == "tokenizers/glimmer_1_5"
+    assert settings.reasoning_efforts == ["low", "medium", "high", "xhigh"]
 
 
 def test_the_1_0_tokenizer_keeps_low_medium_high():
-    assert load_settings({}).reasoning_efforts == ["low", "medium", "high"]
     assert load_settings({"tokenizer": "tokenizers/glimmer_1_0"}).reasoning_efforts == ["low", "medium", "high"]
 
 

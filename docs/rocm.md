@@ -26,13 +26,20 @@ The ROCm build is available only from [GitHub Releases](https://github.com/meta-
 uv pip install ./muse_inference-*+rocm10.0-*.whl
 ```
 
-For a local `.ptn` export, see [Serve a local release-candidate model](../README.md#other-setup-options) in the README.
+For a local `.ptn` export, see [Serve a local model](../README.md#other-setup-options) in the README.
 
 To upgrade, repeat with the newer ROCm wheel rather than installing by package name.
 
 ## How serve finds the runtime and chooses the device
 
-With the ROCm build, `muse-inference pull glimmer` downloads the `.ptn` export that its worker serves, with its vision package and DFlash draft (about 20 GB), so `serve` takes images. It refuses the CUDA `.pte` exports.
+The ROCm wheel selects Glimmer 1.5 `native-int4` for AMD GPUs and Linux x86-64 CPUs. The 19.8 GB download includes `model.ptn`, the DFlash2 draft `dflash2.ptn`, and the matching image encoder `vision/vision.ptn`.
+
+```sh
+muse-inference pull glimmer
+muse-inference serve
+```
+
+The selected export uses a Q4_1 KV cache and a 131,072-token context by default. DFlash runs on the GPU and stays off by default on the CPU. Use `serve --native-kv-storage fp16` for an unquantized cache. The export's 1,048,576-token context is experimental and requires substantially more memory. Glimmer 1.0 remains available with `muse-inference pull 1.0`.
 
 `muse-inference serve` looks for the ROCm runtime in this order and puts the first complete match first on the worker's library path, printing `ROCm runtime: …`, unless it already leads the path (elsewhere on the path, it moves to the front):
 

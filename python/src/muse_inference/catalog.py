@@ -65,7 +65,8 @@ class ModelExport(ServingProfile):
     dflash: bool = False
     dflash_n_draft: int | None = Field(default=None, ge=0)
     context: int | None = Field(default=None, gt=1)
-    # A .ptn variant's vision package: a name in files, not a fixed name.
+    native_kv_storage: Literal["fp16", "q4_1"] | None = None
+    # A .ptn variant's vision package, relative to the model directory.
     vision: str | None = None
     files: list[str] | None = None
     # Optional SHA-256 per declared file; pull refuses a file whose bytes differ.
@@ -82,8 +83,13 @@ class ModelExport(ServingProfile):
         unique = len(value) == len(set(value))
         # A vision package is a .ptn too, but not the export's model.
         one_model = len([name for name in value if is_model(name) and name != vision]) == 1
-        plain_names = all(name == PurePosixPath(name).name and name not in {"", ".", ".."} for name in value)
-        if not (unique and one_model and plain_names):
+        for name in value:
+            path = PurePosixPath(name)
+            # Only the vision package may live in a subdirectory. Keep snapshot paths canonical.
+            if (not path.parts or path.is_absolute() or ".." in path.parts or name != str(path)
+                    or "\\" in name or "\x00" in name or (name != vision and name != path.name)):
+                raise ValueError("export files must stay inside the model directory; only vision may be nested")
+        if not (unique and one_model):
             raise ValueError("export files must be unique filenames including exactly one .pte or .ptn")
         return value
 
@@ -103,7 +109,7 @@ class ModelExport(ServingProfile):
             raise ValueError(f"dflash_draft must be one of {', '.join(DFLASH_DRAFTS)}, declared in files, with dflash: true")
         if self.vision is not None and (
             PurePosixPath(self.vision).suffix != ".ptn"
-            or self.vision in DFLASH_DRAFTS
+            or PurePosixPath(self.vision).name in DFLASH_DRAFTS
             or self.files is None
             or self.vision not in self.files
             or engine_of(self.files, self.vision) != "native"
@@ -116,11 +122,17 @@ class ModelSource(ModelExport):
     repo_id: str
     revision: str
     directory: str
+    # Selection preference is separate from the kernels' compatibility limits.
+    prefer_from_sm: int | None = Field(default=None, gt=0)
+    min_sm: int | None = Field(default=None, gt=0)
+    max_sm: int | None = Field(default=None, gt=0)
     # Set from the backend group; a variant's declared files must agree with it.
     engine: Literal["pte", "native"] | None = None
 
     @model_validator(mode="after")
-    def engine_matches_files(self):
+    def validate_source(self):
+        if self.min_sm is not None and self.max_sm is not None and self.min_sm > self.max_sm:
+            raise ValueError("min_sm cannot exceed max_sm")
         declared = engine_of(self.files, self.vision)
         if self.engine is not None and declared is not None and declared != self.engine:
             raise ValueError(f"A {self.engine} variant cannot export a {'.ptn' if declared == 'native' else '.pte'}")
@@ -129,6 +141,16 @@ class ModelSource(ModelExport):
     def runs_on(self) -> str:
         """The engine this export needs; undeclared legacy exports are .pte."""
         return self.engine or engine_of(self.files, self.vision) or "pte"
+
+    def sm_mismatch(self, sm: int | None) -> str | None:
+        """Describe an incompatible CUDA device. Unknown hardware keeps the catalog fallback."""
+        if sm is None:
+            return None
+        if self.min_sm is not None and sm < self.min_sm:
+            return f"minimum SM{self.min_sm}"
+        if self.max_sm is not None and sm > self.max_sm:
+            return f"maximum SM{self.max_sm}"
+        return None
 
     @field_validator("directory")
     @classmethod

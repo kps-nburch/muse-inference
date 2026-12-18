@@ -256,7 +256,7 @@ def install_notes(manifest: dict, repo: str, tag: str) -> str:
     return (
         "Download the one wheel matching your platform into an empty directory, then run:\n\n"
         "```sh\npython -m pip install ./muse_inference-*.whl\n"
-        "muse-inference pull glimmer_1_0\nmuse-inference serve\n```\n\n"
+        "muse-inference pull glimmer\nmuse-inference serve\n```\n\n"
         + "".join(own)
         + "### Prebuilt downloads\n\n"
         "| Platform | Requirements | Download |\n| --- | --- | --- |\n"

@@ -33,8 +33,8 @@ def test_model_specific_efforts(tokenizer):
     with pytest.raises(TemplateError, match="Unsupported reasoning_effort"):
         prompt(tokenizer, reasoning_effort="minimal")
     efforts = ["low", "medium", "high", "xhigh"]
-    assert load_settings({}, model_defaults={"reasoning_efforts": efforts}).reasoning_efforts == efforts
-    assert load_settings({}).reasoning_efforts == ["low", "medium", "high"]
+    assert load_settings({}).reasoning_efforts == efforts
+    assert load_settings({}, model_defaults={"reasoning_efforts": ["low"]}).reasoning_efforts == ["low"]
 
 
 def test_o200k_and_response_parser(tokenizer):
