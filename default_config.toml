@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 # Serving defaults. Top-level settings apply to every model; [backends.metal] (macOS)
 # or [backends.cuda] (Linux) overrides them on that platform, within this file or a
 # --config file, except that a .ptn takes dflash, device, kv_cache and dflash_draft

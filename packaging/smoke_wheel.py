@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Run the live smoke test against the installed wheel, using an isolated server."""
 
 from __future__ import annotations

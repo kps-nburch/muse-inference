@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """The kv_storage setting reaches the worker only when set."""
 
 import pytest

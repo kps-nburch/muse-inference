@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Build and install real wheels in isolation; native compilation is not exercised."""
 
 import importlib.util

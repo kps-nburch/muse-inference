@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 cmake_minimum_required(VERSION 3.26)
 project(muse_inference_package LANGUAGES C CXX)
 

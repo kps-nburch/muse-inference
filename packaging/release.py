@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Collect tested platform wheels and publish the verified bytes to GitHub Releases.
 
 Native builds and installation tests belong on each platform's runner. This

@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Live image smoke for the pulled CUDA default, local CUDA solo, or Metal DFlash2. Use the wheel's python -I."""
 
 from __future__ import annotations

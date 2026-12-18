@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Prepare build inputs online, then build the CUDA wheel in an offline container."""
 
 from __future__ import annotations

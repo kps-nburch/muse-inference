@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Failure controls for the opt-in live image test; no model or worker needed."""
 
 import importlib.util

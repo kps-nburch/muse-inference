@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Promote a published GitHub Release to PyPI without rebuilding its wheels."""
 
 from __future__ import annotations

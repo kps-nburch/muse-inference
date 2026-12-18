@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Resolve released Muse model names, aliases and checkpoint variants."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Exercise real Git submodule initialization and clean source distributions."""
 
 import importlib.util

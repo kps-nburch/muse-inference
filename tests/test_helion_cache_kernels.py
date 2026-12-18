@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """The Mac worker builds in the Helion attention kernels, and the server runs them and a model's Helion linear kernels by default."""
 
 import os

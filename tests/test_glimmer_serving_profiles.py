@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """HTTP -> production Glimmer app -> pinned worker protocol, without model weights."""
 
 import os

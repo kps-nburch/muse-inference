@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 # Print the architecture of the AMD GPUs visible to the job, e.g. gfx942, from KFD topology.
 # Visibility follows the HIP runtime, as muse_inference.glimmer.gpu_architectures() does:
 # ROCR_VISIBLE_DEVICES selects among the GPUs, then HIP_VISIBLE_DEVICES (else

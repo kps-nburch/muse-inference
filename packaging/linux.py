@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Bundle the Linux worker's ELF dependencies with paths relative to the wheel."""
 
 from __future__ import annotations

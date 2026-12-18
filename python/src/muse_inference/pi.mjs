@@ -1,3 +1,6 @@
+// Copyright (c) Meta Platforms, Inc. and affiliates.
+// SPDX-License-Identifier: Apache-2.0
+
 // Activate only for muse-inference launches and their child Pi processes.
 export default function (pi) {
   const configuration = process.env.MUSE_INFERENCE_PI_MODEL;

@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Send a prompt to the selected Muse model and optionally ask a follow-up.
 
     muse-inference serve examples/generate.py -- "Name a lunar coffee shop." "Give it a tagline."

@@ -1,3 +1,6 @@
+// Copyright (c) Meta Platforms, Inc. and affiliates.
+// SPDX-License-Identifier: Apache-2.0
+
 export default {
   id: "muse-inference",
   async setup(ctx) {

@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Compile the ExecuTorch worker before setuptools assembles an installation."""
 
 import runpy

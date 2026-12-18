@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Quick live checks: cache reuse/edits, stream limits/disconnects, and tool/agent turns.
 
 Uses only Python's standard library. No agent client or model download is needed.

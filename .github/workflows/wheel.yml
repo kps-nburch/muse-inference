@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 # See .github/RELEASING.md for runner setup and publication policy.
 name: Build and release wheels
 

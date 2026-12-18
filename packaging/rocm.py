@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Pins and choices of the ROCm wheel, kept in one place."""
 
 # The ROCm release the worker is built against; the wheel carries it as its local version.
