@@ -51,8 +51,6 @@ def parser() -> argparse.ArgumentParser:
   muse-inference pull glimmer
   muse-inference serve
 
-On ROCm, use muse-inference pull 1.0. Glimmer 1.5 requires Metal or CUDA.
-
 Run muse-inference pull --help or muse-inference serve --help for options.""",
     )
     root.add_argument("--version", action="version", version=__version__)
@@ -62,7 +60,7 @@ Run muse-inference pull --help or muse-inference serve --help for options.""",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Select the model for the next serve. Complete downloads are reused offline.\n"
         "Glimmer 1.5 uses NVFP4 on SM120 and INT4 on SM80 through SM119. On SM121 or newer,\n"
-        "pass --variant cuda-int4-text. On ROCm, pull 1.0.\n"
+        "pass --variant cuda-int4-text. ROCm uses native INT4 with vision and DFlash2.\n"
         "A running server keeps its current model until restarted.",
         epilog="""Examples:
   muse-inference pull --list
@@ -310,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
         if settings.model:
             model = Path(settings.model)
         else:
-            from .download import default_model
+            from .download import default_model, export_file
 
             pulled = default_model()
             model = pulled.path if pulled else None
@@ -323,10 +321,10 @@ def main(argv: list[str] | None = None) -> int:
                 if not defaults.get("dflash_draft") and len(drafts) == 1:
                     # Serve the draft the pull fetched, not another one beside it.
                     defaults["dflash_draft"] = drafts[0]
-                # The variant's draft and vision files sit next to its model; explicit options still win.
+                # Resolve companions relative to the snapshot, preserving the model's symlink.
                 for name, setting in (("dflash_draft", "dflash_draft"), ("vision", "native_vision_ptn")):
                     if defaults.get(name):
-                        defaults[setting] = str(pulled.path.with_name(defaults.pop(name)))
+                        defaults[setting] = str(export_file(pulled.path.parent, defaults.pop(name)))
                 settings = load_settings(values, model_defaults=defaults)
         if model is None:
             from .download import missing_model_hint

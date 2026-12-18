@@ -1949,17 +1949,80 @@ local:
         hub.fetch.assert_not_called()
 
 
-@pytest.mark.parametrize("args", [["glimmer"], ["1.5"], ["glimmer_1_5", "--variant", "cuda-nvfp4-text"]])
-def test_rocm_refuses_glimmer_1_5_before_download(hub, monkeypatch, capsys, args):
+@pytest.fixture
+def rocm_glimmer(monkeypatch):
     monkeypatch.setattr(download.platform, "system", lambda: "Linux")
     monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
     monkeypatch.setattr(download, "cuda_sm", Mock(side_effect=AssertionError("ROCm must not probe CUDA")))
+    return download._model_source("glimmer")
+
+
+def test_rocm_glimmer_pulls_1_5_with_vision_and_dflash2(hub, rocm_glimmer, monkeypatch, capsys):
+    source = rocm_glimmer
+    assert source == download._model_source("1.5") == download._model_source("glimmer_1_5", "native-int4")
+    assert source.repo_id == "meta-models/Muse-Glimmer-1.5-30B-ExecuTorch"
+    assert source.revision == "f7cc86c2ace3bcaf08b4c7b831c4be14d5a9b972"
+    assert source.directory == "native-int4"
+    assert source.files == ["model.ptn", "dflash2.ptn", "vision/vision.ptn"]
+    assert set(source.sha256) == set(source.files)
+    names = [f"native-int4/{name}" for name in source.files]
+    files(hub, *names, "native-int4/provenance/provenance.json", "cuda-int4-text/model.pte")
+    hub.info.sha = source.revision
+    directory = hub.snapshot / "native-int4"
+    monkeypatch.setattr(download, "_sha256", lambda path: source.sha256[str(path.relative_to(directory))])
+    assert main(["pull", "glimmer"]) == 0
+    assert hub.fetch.call_args_list == [
+        call(source.repo_id, name, revision=source.revision, force_download=False) for name in names
+    ]
+    saved = download.default_model()
+    assert saved.files == source.files and saved.path == directory / "model.ptn"
+    assert saved.vision == "vision/vision.ptn" and saved.dflash_draft == "dflash2.ptn"
+    assert saved.native_kv_storage == "q4_1"
+
+    hub.api.model_info.side_effect = AssertionError("must reuse the cached export offline")
+    download.snapshot_download.side_effect = None
+    download.snapshot_download.return_value = str(hub.snapshot)
+    assert main(["pull", "1.5"]) == 0
+    assert download.default_model() == saved
+    assert main(["pull", "glimmer", "--list"]) == 0
+    listing = capsys.readouterr().out
+    assert "native-int4 [recommended] [downloaded] [selected]" in listing
+    assert listing.count("[recommended]") == 1
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    model, settings = serve.call_args.args
+    assert model == saved.path and settings.model_id == "glimmer_1_5"
+    assert settings.tokenizer == "tokenizers/glimmer_1_5"
+    assert settings.native_vision_ptn == str(directory / "vision/vision.ptn")
+    assert settings.dflash and settings.dflash_draft == str(directory / "dflash2.ptn")
+    assert settings.dflash_n_draft == 7
+    assert settings.native_kv_storage == "q4_1" and settings.context == 131072
+    assert main(["serve", "--native-kv-storage", "fp16", "--no-dflash"]) == 0
+    assert serve.call_args.args[1].native_kv_storage == "fp16" and not serve.call_args.args[1].dflash
+
+
+@pytest.mark.parametrize("args", [[], ["glimmer"], ["1.5", "--variant", "native-int4"]])
+def test_remove_native_glimmer_includes_nested_vision(cached_export, rocm_glimmer, monkeypatch, args):
+    cache = cached_export
+    source = rocm_glimmer
+    paths = [cache.add(f"native-int4/{name}", name.split("/")[-1])[0] for name in source.files]
+    other, _ = cache.add("native-int4/vision.ptn", "unrelated")
+    monkeypatch.setattr(download, "snapshot_download", Mock(return_value=str(cache.snapshot)))
+    download._save_default(paths[0], source)
+    assert main(["pull", *args, "--remove"]) == 0
+    assert not any(path.exists() or path.is_symlink() for path in paths)
+    assert other.exists() and download.default_model() is None
+
+
+@pytest.mark.parametrize("variant", ["cuda-int4-text", "cuda-nvfp4-text"])
+def test_rocm_refuses_cuda_glimmer_before_download(hub, rocm_glimmer, capsys, variant):
     hub.state.parent.mkdir()
     hub.state.write_text("/previous/model.ptn")
-    assert main(["pull", *args]) == 1
+    assert main(["pull", "glimmer", "--variant", variant]) == 1
     error = capsys.readouterr().err
-    assert "Glimmer 1.5 has no ROCm" in error and "pull 1.0" in error
+    assert "ROCm build serves .ptn" in error and variant in error
     assert hub.state.read_text() == "/previous/model.ptn"
     hub.api.model_info.assert_not_called()
     hub.fetch.assert_not_called()
@@ -2287,6 +2350,25 @@ def test_a_vision_package_never_decides_the_engine_or_the_model(tmp_path, monkey
 def test_vision_must_be_a_listed_ptn_package_of_a_ptn_export(files, vision):
     with pytest.raises(ValueError, match="vision must be declared"):
         download.ModelSource(repo_id="o/r", revision="a" * 40, directory="d", files=files, vision=vision)
+
+
+@pytest.mark.parametrize("vision", [
+    "../vision.ptn", "/vision.ptn", "vision/../vision.ptn", "vision//v.ptn",
+    "vision/./v.ptn", "vision/dflash2.ptn", "vision/vision.ptn/", r"vision\v.ptn",
+])
+def test_nested_vision_paths_must_be_canonical_and_inside_export(vision):
+    with pytest.raises(ValueError):
+        download.PulledModel(path="/model.ptn", files=["model.ptn", vision], vision=vision)
+
+
+def test_nested_vision_cannot_redirect_removal_through_a_symlink(cached_export, rocm_glimmer, capsys):
+    model, _ = cached_export.add("native-int4/model.ptn", "base")
+    vision, _ = cached_export.add("unrelated/vision.ptn", "other")
+    (model.parent / "vision").symlink_to(vision.parent, target_is_directory=True)
+    download._save_default(model, rocm_glimmer)
+    assert main(["pull", "--remove"]) == 1
+    assert "symlinked directory" in capsys.readouterr().err
+    assert model.exists() and vision.exists() and cached_export.state.exists()
 
 
 def test_cached_digests_match_on_the_path_inside_the_snapshot(cached_export, capsys):

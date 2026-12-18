@@ -46,6 +46,24 @@ glimmer_1_5:
           dflash: true
           dflash_n_draft: 15
           context: 876544
+    native:
+      platform: linux-x86_64
+      default_variant: native-int4
+      variants:
+        native-int4:
+          repo_id: *glimmer_1_5_repo
+          revision: f7cc86c2ace3bcaf08b4c7b831c4be14d5a9b972
+          directory: native-int4
+          files: [model.ptn, dflash2.ptn, vision/vision.ptn]
+          sha256:
+            model.ptn: 2beb74572cfea73a4a55769229dd1b10a82105623ab5b11076b1c81e5d336ae2
+            dflash2.ptn: 3d4b1b19bfe882529045a5c0d00cdf23e7e3bb963ef90d80f509c82d00ef9aa0
+            vision/vision.ptn: 552f32ff3c4a9747b8649daa8f8cd044bc26463c5910c9f381ffb010ceb4c799
+          vision: vision/vision.ptn
+          dflash: true
+          dflash_n_draft: 7
+          dflash_draft: dflash2.ptn
+          native_kv_storage: q4_1
     metal:
       platform: darwin-arm64
       default_variant: metal-int4-text

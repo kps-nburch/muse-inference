@@ -47,18 +47,19 @@ uv pip install muse-inference
 uv pip install ./muse_inference-*.whl
 ```
 
-**Run the inference engine on Mac or NVIDIA CUDA**
+**Run the inference engine**
 
 ```sh
 muse-inference pull glimmer
 muse-inference serve
 ```
 
-`pull glimmer` selects a text-only [Glimmer 1.5 checkpoint](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-ExecuTorch). If the repository is private, sign in with `hf auth login` using an account with access.
+`pull glimmer` selects a [Glimmer 1.5 checkpoint](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-ExecuTorch) for your platform. If the repository is private, sign in with `hf auth login` using an account with access.
 
 | Hardware | Default checkpoint | Download |
 | --- | --- | --- |
 | Apple silicon | `metal-int4-text` | 16.2 GB |
+| AMD ROCm or Linux x86-64 CPU with the ROCm wheel | `native-int4` (text and images) | 19.8 GB |
 | NVIDIA below SM80 | Unsupported | — |
 | NVIDIA SM80 through SM119 or unknown compute capability | `cuda-int4-text` | 16.5 GB |
 | NVIDIA SM120 (compute capability 12.0) | `cuda-nvfp4-text` | 17.6 GB |
@@ -66,14 +67,7 @@ muse-inference serve
 
 CUDA selection uses the first device visible to the driver. Set `CUDA_VISIBLE_DEVICES` before pulling and serving to choose a GPU. NVFP4 requires SM120 exactly. INT4 requires SM80 or newer. On SM121 or newer, automatic selection stops before downloading. To select INT4 explicitly, run `muse-inference pull glimmer --variant cuda-int4-text`.
 
-**Run on AMD ROCm or use image input on any supported platform**
-
-Glimmer 1.5 has no ROCm export. On ROCm, `pull glimmer` returns an error. Select [Glimmer 1.0](https://ai.meta.com/research/publications/muse-glimmer-30b-an-on-device-agentic-model/) explicitly.
-
-```sh
-muse-inference pull 1.0
-muse-inference serve
-```
+The ROCm download includes the vision encoder and DFlash2 draft. The Mac and CUDA defaults are text-only. For image input on those platforms, select [Glimmer 1.0](https://ai.meta.com/research/publications/muse-glimmer-30b-an-on-device-agentic-model/) with `muse-inference pull 1.0`.
 
 The server listens at `http://127.0.0.1:8000`. Upgrading keeps your previous selection. To switch checkpoints, run the relevant `pull` command and restart the server.
 
@@ -111,13 +105,14 @@ Set `helion_kernels = false` under `[backends.cuda]` or pass `serve --no-helion-
 <details>
 <summary>Serve images with a .ptn model</summary>
 
-A `.ptn` model reads images through a separate vision package, a `.ptn` exported from the same model. Pass it beside the model:
+On ROCm, `pull glimmer` downloads and selects the matching vision package automatically. For a local copy of the Glimmer 1.5 export, pass its vision file explicitly.
 
 ```sh
-muse-inference serve --model /path/to/model.ptn --native-vision-ptn /path/to/vision.ptn
+muse-inference serve --model native-int4/model.ptn \
+  --native-vision-ptn native-int4/vision/vision.ptn --native-kv-storage q4_1
 ```
 
-A catalog variant can name it as `vision`. The ROCm build downloads the vision package alongside the model with `pull 1.0`. The launcher refuses a vision package whose recorded source differs from the model's. DFlash stays on with images when the installed launcher supports it. Otherwise `serve` turns it off and prints one line. A conversation holds one image. To ask about another, send it without the earlier `image_url` part.
+The launcher refuses a vision package whose recorded source differs from the model's. DFlash stays on with images when the installed launcher supports it. Otherwise `serve` turns it off and prints one line. A conversation holds one image. To ask about another, send it without the earlier `image_url` part.
 
 </details>
 
@@ -192,7 +187,7 @@ messages = [{"role": "user", "content": "Give a coffee shop on the moon a taglin
 print(g.chat(messages)["choices"][0]["message"]["content"])
 ```
 
-With a vision-capable model such as Glimmer 1.0:
+With a vision-capable model such as the ROCm default:
 
 ```python
 print(g.generate("What's in this photo?", image="photo.jpg"))

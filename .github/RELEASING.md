@@ -18,12 +18,14 @@ serve is refused before anything downloads. A variant may list `sha256` digests
 for its files: `pull` checks them against the Hub's record before downloading
 and against the downloaded bytes after.
 
-A native variant can also carry a vision package: `vision` names its `.ptn`,
-which is listed in `files`, and `pull` downloads it with the model. The
+A native variant can also carry a vision package. Use its path relative to
+the model directory in `vision`, `files`, and `sha256`. Only the vision
+package may be in a subdirectory. Set `native_kv_storage` to override
+the default cache format for a pulled native variant. The
 ExecuTorch revision the wheels pin serves native vision; the CI image smoke
 still covers only the CUDA `.pte` export.
 
-The `glimmer` alias points to `glimmer_1_5`. Its text exports support Metal and CUDA. Until a native export is available, the ROCm wheel rejects `pull glimmer` and its quickstart uses `pull 1.0`. Keep `"1.0": glimmer_1_0` and its exports. A pull saves the selected model and tokenizer together. Bare `serve` uses that saved pair offline. Updating the wheel alone does not change a user's existing selection.
+The `glimmer` alias points to `glimmer_1_5`. Its text exports support Metal and CUDA. The ROCm wheel selects `native-int4` with vision and DFlash2. Keep `"1.0": glimmer_1_0` and its exports. A pull saves the selected model, tokenizer and companions together. Bare `serve` uses that selection offline. Updating the wheel alone does not change a user's existing selection.
 
 The canonical name is the default OpenAI model ID. Glimmer 1.0 sets `serving.model_id` for existing API clients. A release profile supplies the worker, tokenizer, tool parser and agent reasoning levels. A variant inherits the profile and can override individual fields, including its API ID. An empty `reasoning_efforts` list disables reasoning controls in agent launches.
 

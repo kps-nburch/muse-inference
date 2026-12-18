@@ -628,7 +628,7 @@ def test_rocm_release_row_is_github_only_and_built_from_source():
 
     entry = json.loads((ROOT / ".github/release-platforms.json").read_text())["linux-x86_64-rocm-10_0"]
     assert entry["local_version"] == "rocm10.0" and entry["wheel_tag"] == "py3-none-manylinux_2_34_x86_64"
-    assert entry["quickstart"] == ["muse-inference pull 1.0", "muse-inference serve"]
+    assert "quickstart" not in entry
     workflow = yaml.load((ROOT / ".github/workflows/rocm_wheel.yml").read_text(), Loader=yaml.BaseLoader)
     steps = workflow["jobs"]["build"]["steps"]
     build = next(s for s in steps if "python -m build --wheel" in s.get("run", ""))

@@ -409,7 +409,7 @@ def test_invalid_configuration_is_rejected(tmp_path, setting):
 
 
 @pytest.mark.parametrize(("backend", "hint"), [
-    ("rocm", "Run muse-inference pull 1.0 or pass --model /path/to/model.ptn."),
+    ("rocm", "Run muse-inference pull glimmer or pass --model /path/to/model.ptn."),
     (None, "Run muse-inference pull glimmer or pass --model /path/to/model.pte."),
 ])
 def test_serve_without_a_model_names_what_this_build_serves(monkeypatch, capsys, backend, hint):

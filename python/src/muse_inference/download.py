@@ -124,11 +124,6 @@ def unservable(version: str, variant: str, target: str, engine: str) -> str:
             "and this worker lacks ExecuTorch's native backend. Install the +rocm10.0 wheel from GitHub "
             "Releases to serve .ptn exports."
         )
-    if version == "glimmer_1_5":
-        return (
-            "Glimmer 1.5 has no ROCm (.ptn) export. Run muse-inference pull 1.0 "
-            "or serve a local .ptn with --model."
-        )
     return (
         f"This ROCm build serves .ptn exports, and {version!r} variant {variant!r} for {target} is not one. "
         "Pull a .ptn variant (see pull --list), serve a local .ptn with --model, or set "
@@ -219,7 +214,7 @@ def _check_servable(model: str, export: str) -> None:
 def missing_model_hint() -> str:
     """What serve asks for when no model is set or pulled: this build's catalog route or a local model."""
     if installed_backend() == "rocm":
-        return "Run muse-inference pull 1.0 or pass --model /path/to/model.ptn."
+        return "Run muse-inference pull glimmer or pass --model /path/to/model.ptn."
     return "Run muse-inference pull glimmer or pass --model /path/to/model.pte."
 
 
@@ -283,6 +278,14 @@ def _missing_cached_files(source: ModelSource) -> list[str]:
     return missing if len(missing) < len(source.files or ()) else []
 
 
+def export_file(directory: Path, name: str) -> Path:
+    """Keep Hub file symlinks intact, but never follow a redirected companion directory."""
+    path = directory / name
+    if path.parent != directory and path.parent.resolve() != directory.resolve() / PurePosixPath(name).parent:
+        raise ValueError(f"Export file {name!r} crosses a symlinked directory.")
+    return path
+
+
 def _local_export(source: ModelSource, *, allow_partial: bool = False) -> tuple[Path, list[Path]] | None:
     """Inspect an existing snapshot without contacting the Hub or downloading files."""
     try:
@@ -309,7 +312,7 @@ def _local_export(source: ModelSource, *, allow_partial: bool = False) -> tuple[
     else:
         names = {str(PurePosixPath(source.directory) / name): None for name in source.files}
         filename = _select_model(names, source.directory, source.vision)
-        required = [snapshot / name for name in names]
+        required = [export_file(directory, name) for name in source.files]
     return snapshot / filename, required
 
 
@@ -449,7 +452,7 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
         # A selection without a file list knows only its model: remove a .pte's own
         # sidecars with it, never a draft that may have been cached separately.
         names = selected.files or [model.name, *(COMPANIONS if model.suffix == ".pte" else ())]
-        paths = [model.with_name(name) for name in names]
+        paths = [export_file(model.parent, name) for name in names]
     else:
         print("No model selected. Nothing to remove.")
         return None
@@ -462,12 +465,13 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
         for path in files & paths:
             users.setdefault(path, []).append(label)
     is_selection = selected is not None and _entry_path(selected.path) == model and (
-        version is None or {model.with_name(name) for name in selected.files or [model.name]} == paths
+        version is None or {export_file(model.parent, name) for name in selected.files or [model.name]} == paths
     )
     if selected is not None and not is_selection and _entry_path(selected.path).parent == model.parent:
         for name in selected.files or [selected.path.name]:
-            if model.with_name(name) in paths:
-                users.setdefault(model.with_name(name), []).append("the current selection")
+            path = export_file(model.parent, name)
+            if path in paths:
+                users.setdefault(path, []).append("the current selection")
     removed = paths - users.keys()
     if removed:
         _delete_export(model, removed)
@@ -627,7 +631,7 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
         if local is None:
             missing = _missing_cached_files(source)
         else:
-            missing = [p.name for p in local[1] if not p.is_file()]
+            missing = [str(p.relative_to(local[0].parent)) for p in local[1] if not p.is_file()]
             missing = missing if len(missing) < len(local[1]) else []
         if not complete and missing:
             # Say which file sends pull to the Hub, so an offline failure names it.
@@ -696,7 +700,7 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
         raise ValueError(f"Could not download {version}: {error.__cause__}") from error
 
     # Record exactly what was fetched, so removal and serve use those files and no neighbors.
-    _save_default(model, source, [PurePosixPath(name).name for name in required])
+    _save_default(model, source, [str(PurePosixPath(name).relative_to(source.directory)) for name in required])
     return model
 
 
