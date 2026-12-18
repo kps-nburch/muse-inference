@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Check the native dependencies prepared for the offline CUDA builder."""
 
 import runpy

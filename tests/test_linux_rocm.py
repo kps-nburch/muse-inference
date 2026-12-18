@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Build the ROCm worker from the ExecuTorch submodule, checked without a ROCm toolchain."""
 
 import json

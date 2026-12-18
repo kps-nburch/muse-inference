@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tag wheels containing an executable as platform-specific, without a Python ABI."""
 
 import json

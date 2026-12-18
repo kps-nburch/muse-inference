@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Export the 17G text-only solo model with the package's ExecuTorch revision."""
 
 from __future__ import annotations

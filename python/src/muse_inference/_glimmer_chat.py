@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Serving adapters for a user-selected HF tokenizer or a Glimmer 1.5 release profile."""
 
 from ._vendor.glimmer.chat_template import MuseGlimmerChatTemplate

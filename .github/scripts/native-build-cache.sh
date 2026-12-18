@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 # Source from the native build step. Only remove the private directory we create,
 # never the listener's TMPDIR or an inherited developer build cache.
 scratch_root=${TMPDIR:-${RUNNER_TEMP:?Set TMPDIR or RUNNER_TEMP to a build scratch volume}}

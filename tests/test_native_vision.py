@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Image prompts for .ptn models: a vision package exported from the same model."""
 import importlib.util
 

@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 from muse_inference.resources import resource_path
 from transformers import AutoTokenizer
 

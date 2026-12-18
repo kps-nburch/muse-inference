@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Small ET12 fixtures compiled with flatc 24.3.25, not a copy of the reader's layout.
 
 To reproduce either fixture, put the JSON in its docstring in model.json and run:

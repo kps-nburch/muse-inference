@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Check the wheel's native payload and install it without build tools."""
 
 from __future__ import annotations

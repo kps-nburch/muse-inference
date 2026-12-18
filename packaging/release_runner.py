@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Watch a wheel workflow using gh; persistent release runners are configured separately.
 
     python packaging/release_runner.py RUN_ID

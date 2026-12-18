@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 # Build the static libzip the ROCm worker links, from its checksum-pinned release,
 # with the bzip2, LZMA and zstd codecs and the crypto backends off (zlib stays on).
 # Usage: build-libzip.sh <install prefix>

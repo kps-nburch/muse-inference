@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """The release watcher must not register, remove, or cancel persistent runners."""
 
 import importlib.util

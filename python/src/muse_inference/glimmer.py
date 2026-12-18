@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 """Serve exports compatible with the Muse Glimmer batching worker."""
 
 from __future__ import annotations

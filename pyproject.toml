@@ -1,3 +1,6 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+
 [build-system]
 requires = ["setuptools>=77", "wheel>=0.45", "cmake>=3.26,<4", "pyyaml>=6", "torch==2.15.0", "patchelf>=0.17; sys_platform == 'linux'"]
 build-backend = "_build_backend"
