@@ -18,6 +18,8 @@ For an MI300X or MI325X, use `rocm-sdk-device-gfx942`; for an MI350X or MI355X, 
 for f in /sys/class/kfd/kfd/topology/nodes/*/properties; do awk '$1 == "gfx_target_version" && $2 { printf "gfx%d%x%x\n", int($2 / 10000), int($2 / 100) % 100, $2 % 100 }' "$f" 2>/dev/null; done | sort -u
 ```
 
+For example, a Ryzen AI Max+ 395 with Radeon 8060S (Strix Halo) reports `gfx_target_version 110501`. The command above prints `gfx1151`, so use `rocm-sdk-device-gfx1151==10.0.0`. To check GPU execution without silently measuring CPU fallback, pass `--native-device gpu` to `serve`.
+
 ## Install the ROCm wheel
 
 The ROCm build is available only from [GitHub Releases](https://github.com/meta-models/muse-inference/releases), not PyPI. Download the `+rocm10.0` wheel into an empty folder and, with your virtual environment active, run from that folder:
