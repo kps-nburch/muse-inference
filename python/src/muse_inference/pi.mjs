@@ -4,10 +4,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, resolve } from "node:path";
+import { basename, isAbsolute, resolve } from "node:path";
 
 const mediaBytes = 20 * 1024 * 1024;
 const videoMarker = /^\[Muse video ([a-f0-9-]{36})\][^\n]*\n/;
+const videoEntry = "muse-video-attachment";
 
 async function readVideo(path, remaining = mediaBytes) {
   const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -21,8 +22,13 @@ async function readVideo(path, remaining = mediaBytes) {
       throw new Error("The 20 MiB video upload limit applies across attachments.");
     }
     const data = Buffer.alloc(size);
-    const { bytesRead } = await handle.read(data, 0, size, 0);
-    if (bytesRead !== size || data.toString("ascii", 4, 8) !== "ftyp") {
+    let received = 0;
+    while (received < size) {
+      const { bytesRead } = await handle.read(data, received, size - received, received);
+      if (bytesRead === 0) break;
+      received += bytesRead;
+    }
+    if (received !== size || data.toString("latin1", 4, 8) !== "ftyp") {
       throw new Error("Expected MP4 video data.");
     }
     return data;
@@ -37,6 +43,18 @@ function digest(bytes) {
 
 function registerVideoCommand(pi) {
   const videos = new Map();
+  pi.on("session_start", (_event, ctx) => {
+    videos.clear();
+    for (const entry of ctx.sessionManager.getEntries()) {
+      if (entry.type !== "custom" || entry.customType !== videoEntry) continue;
+      const { key, path, sha256 } = entry.data ?? {};
+      if (typeof key === "string" && /^[a-f0-9-]{36}$/.test(key) &&
+          typeof path === "string" && isAbsolute(path) &&
+          typeof sha256 === "string" && /^[a-f0-9]{64}$/.test(sha256)) {
+        videos.set(key, { path, sha256 });
+      }
+    }
+  });
   pi.registerCommand("video", {
     description: "Ask about a local MP4 with /video <path> -- <question>",
     async handler(args, ctx) {
@@ -51,7 +69,9 @@ function registerVideoCommand(pi) {
         const path = filename.startsWith("~/") ? resolve(homedir(), filename.slice(2))
           : resolve(ctx.cwd, filename);
         const key = randomUUID();
-        videos.set(key, { path, sha256: digest(await readVideo(path)) });
+        const video = { path, sha256: digest(await readVideo(path)) };
+        videos.set(key, video);
+        pi.appendEntry(videoEntry, { key, ...video });
         const display = basename(path).replace(/[\r\n]/g, " ");
         pi.sendUserMessage(`[Muse video ${key}] ${display}\n${args.slice(separator + 4).trim()}`);
       } catch (error) {
@@ -80,7 +100,7 @@ function registerVideoCommand(pi) {
         }
         const video = videos.get(marker[1]);
         if (!video) {
-          throw new Error("The local video is unavailable in this Pi process. Start a new session and attach it with /video.");
+          throw new Error("The local video is unavailable in this session. Start a new session and attach it with /video.");
         }
         const data = await readVideo(video.path, remaining);
         if (digest(data) !== video.sha256) {
