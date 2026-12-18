@@ -16,6 +16,7 @@ ARCHIVE = f"ffmpeg-{VERSION}.tar.xz"
 URL = f"https://ffmpeg.org/releases/{ARCHIVE}"
 SHA256 = "4ac09a40b68b0d5328c195b264ed92021d821bfc26dfba80c3be25c47aec2e3a"
 LIBRARIES = ("avformat", "avcodec", "swscale", "avutil")
+LIBRARY_RPATH = "$ORIGIN"
 LICENSE = "COPYING.LGPLv2.1"
 CONFIGURE = (
     "--disable-autodetect", "--disable-everything", "--disable-programs",
@@ -51,7 +52,7 @@ def prepare_archive(directory: Path) -> Path:
 
 
 def build_ffmpeg(build: Path, jobs: str) -> Path:
-    recipe = "\0".join((VERSION, SHA256, *CONFIGURE)).encode()
+    recipe = "\0".join((VERSION, SHA256, *CONFIGURE, f"rpath={LIBRARY_RPATH}")).encode()
     key = hashlib.sha256(recipe).hexdigest()[:16]
     prefix = build / f"ffmpeg-{VERSION}-{key}"
     cached_archive = prefix / ARCHIVE
@@ -72,6 +73,12 @@ def build_ffmpeg(build: Path, jobs: str) -> Path:
         subprocess.run(["./configure", f"--prefix={prefix}", *CONFIGURE], cwd=source, check=True)
         subprocess.run(["make", "-j", jobs], cwd=source, check=True)
         subprocess.run(["make", "install"], cwd=source, check=True)
+        # The wheel bundler runs ldd on these libraries before relocating them.
+        for name in LIBRARIES:
+            library = (prefix / "lib" / f"lib{name}.so").resolve()
+            subprocess.run(
+                ["patchelf", "--set-rpath", LIBRARY_RPATH, str(library)], check=True
+            )
         shutil.copyfile(archive, cached_archive)
         # Write the completion marker only after installation succeeds.
         shutil.copyfile(source / LICENSE, prefix / LICENSE)
