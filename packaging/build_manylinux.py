@@ -116,6 +116,9 @@ def prepare(wheelhouse: Path) -> None:
     with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
         stage = Path(tmp)
         source = runpy.run_path(str(ROOT / "packaging/source.py"))["source_checkout"]()
+        ffmpeg = runpy.run_path(str(ROOT / "packaging/ffmpeg.py"))
+        if ffmpeg["supports_mp4"](source):
+            ffmpeg["prepare_archive"](archive.parent)
         prepare_stb(source / "examples/models/muse-glimmer/CMakeLists.txt", stage / "stb")
         env = stage / "env"
         subprocess.run([sys.executable, "-m", "venv", str(env)], check=True)
@@ -151,6 +154,8 @@ def build(image: str, wheelhouse: Path, output: Path) -> None:
         raise RuntimeError(f"CUDA toolkit not found: {toolkit}")
     cache = ROOT / "build/manylinux/native-cache"
     cache.mkdir(parents=True, exist_ok=True)
+    ffmpeg_archive = runpy.run_path(str(ROOT / "packaging/ffmpeg.py"))["ARCHIVE"]
+    ffmpeg_input = archive.parent.relative_to(wheelhouse) / ffmpeg_archive
     command = [
         "podman", "run", "--rm", "--pull=never", "--network=none",
         "--userns=keep-id", "--security-opt", "label=disable", "--workdir", "/tmp",
@@ -161,6 +166,7 @@ def build(image: str, wheelhouse: Path, output: Path) -> None:
         "--volume", f"{output}:/output:rw",
         "--env", "CUDA_HOME=/usr/local/cuda-13.2",
         "--env", "MUSE_INFERENCE_STB_INCLUDE_DIR=/tmp/source/third-party/stb",
+        "--env", f"MUSE_INFERENCE_FFMPEG_ARCHIVE=/inputs/wheels/{ffmpeg_input}",
         "--env", "MUSE_INFERENCE_BUILD_CACHE=/native-cache",
         "--env", "TORCH_CUDA_ARCH_LIST=" + os.environ.get("TORCH_CUDA_ARCH_LIST", "8.0 8.6 8.9 9.0 10.0 12.0+PTX"),
         "--env", "CMAKE_BUILD_PARALLEL_LEVEL=" + os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "8"),

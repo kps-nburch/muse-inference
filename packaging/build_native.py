@@ -386,6 +386,7 @@ def main(*, editable: bool = False) -> None:
                 staged = Path(temporary) / "executorch"
                 acquisition["copy_sources"](source, staged, editable=editable)
                 staged.rename(snapshot)
+        ffmpeg_prefix = None
         if cuda:
             backend_options = [
                 f"-DEXECUTORCH_BUILD_PRESET_FILE={snapshot / 'tools/cmake/preset/linux.cmake'}",
@@ -400,6 +401,10 @@ def main(*, editable: bool = False) -> None:
                 "-DCMAKE_BUILD_RPATH_USE_ORIGIN=ON",
                 "-DCMAKE_INSTALL_RPATH=$ORIGIN",
             ]
+            ffmpeg = runpy.run_path(str(ROOT / "packaging/ffmpeg.py"))
+            if ffmpeg["supports_mp4"](snapshot):
+                ffmpeg_prefix = ffmpeg["build_ffmpeg"](build, jobs)
+                backend_options.extend(ffmpeg["cmake_options"](ffmpeg_prefix))
         elif rocm:
             backend_options = rocm_options(toolchain, libzip, snapshot)
         else:
@@ -472,7 +477,7 @@ def main(*, editable: bool = False) -> None:
             else:
                 raise RuntimeError("The ExecuTorch build did not provide MLX_METALLIB_PATH")
         staging = runpy.run_path(str(ROOT / "packaging/stage.py"))
-        staging["stage"](source, worker, editable=editable)
+        staging["stage"](source, worker, editable=editable, ffmpeg_prefix=ffmpeg_prefix)
 
 
 if __name__ == "__main__":

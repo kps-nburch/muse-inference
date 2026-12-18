@@ -97,6 +97,20 @@ def check_modules(native: Path, provenance: dict) -> None:
         raise ValueError(f"ROCm wheels need runtime-loaded ggml modules: {', '.join(missing) or 'ggml_backend_dl'}")
 
 
+def check_cuda_ffmpeg(worker: Path, provenance: dict, notices: str, linux: dict) -> None:
+    if provenance.get("backend") != "cuda" or "ffmpeg_version" not in provenance:
+        return
+    ffmpeg = runpy.run_path(str(ROOT / "packaging/ffmpeg.py"))
+    if provenance["ffmpeg_version"] != ffmpeg["VERSION"] or ffmpeg["URL"] not in notices:
+        raise ValueError("CUDA wheel must identify its FFmpeg source in the third-party notices")
+    if not (worker.parent / ffmpeg["ARCHIVE"]).is_file():
+        raise ValueError("CUDA wheel must carry its corresponding FFmpeg source archive")
+    needed = linux["needed"](worker)
+    for name in ffmpeg["LIBRARIES"]:
+        if not any(re.fullmatch(rf"lib{name}(?:-[^.]+)?\.so(?:\.\d+)+", lib) for lib in needed):
+            raise ValueError(f"CUDA wheel's MP4 worker does not link lib{name}")
+
+
 def check_notices(notices: str, provenance: dict) -> None:
     """A ROCm wheel's notices cover exactly the third-party code its worker and modules contain."""
     if provenance.get("backend") != "rocm":
@@ -180,7 +194,9 @@ def check_wheel(wheel: Path) -> None:
                 allowed = file_runtime(binary, provenance, system, linux_build)
                 linux_build["check_elf"](binary, bundled=True, system=allowed)
             check_modules(native, provenance)
-            check_notices((native / "THIRD_PARTY_NOTICES").read_text(), provenance)
+            notices = (native / "THIRD_PARTY_NOTICES").read_text()
+            check_notices(notices, provenance)
+            check_cuda_ffmpeg(native / "muse_glimmer_batching_worker", provenance, notices, linux_build)
         else:
             architecture = subprocess.check_output(
                 ["lipo", "-archs", str(worker)], text=True
