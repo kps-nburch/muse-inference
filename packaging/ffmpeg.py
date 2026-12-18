@@ -51,11 +51,19 @@ def prepare_archive(directory: Path) -> Path:
 
 
 def build_ffmpeg(build: Path, jobs: str) -> Path:
-    prefix = build / f"ffmpeg-{VERSION}"
-    if (prefix / LICENSE).is_file() and (prefix / ARCHIVE).is_file():
+    recipe = "\0".join((VERSION, SHA256, *CONFIGURE)).encode()
+    key = hashlib.sha256(recipe).hexdigest()[:16]
+    prefix = build / f"ffmpeg-{VERSION}-{key}"
+    cached_archive = prefix / ARCHIVE
+    if (prefix / LICENSE).is_file() and cached_archive.is_file():
+        verify_archive(cached_archive)
         return prefix
     prepared = os.environ.get("MUSE_INFERENCE_FFMPEG_ARCHIVE")
-    archive = Path(prepared) if prepared else prepare_archive(build)
+    archive = (
+        Path(prepared)
+        if prepared
+        else prepare_archive(build / "ffmpeg-sources" / SHA256)
+    )
     if prepared:
         verify_archive(archive)
     with tempfile.TemporaryDirectory(dir=build) as scratch:
@@ -64,7 +72,7 @@ def build_ffmpeg(build: Path, jobs: str) -> Path:
         subprocess.run(["./configure", f"--prefix={prefix}", *CONFIGURE], cwd=source, check=True)
         subprocess.run(["make", "-j", jobs], cwd=source, check=True)
         subprocess.run(["make", "install"], cwd=source, check=True)
-        shutil.copyfile(archive, prefix / ARCHIVE)
+        shutil.copyfile(archive, cached_archive)
         # Write the completion marker only after installation succeeds.
         shutil.copyfile(source / LICENSE, prefix / LICENSE)
     return prefix
