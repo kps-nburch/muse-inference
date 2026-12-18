@@ -597,7 +597,7 @@ def test_a_platform_quickstart_is_shown_beside_the_shared_one(release, quickstar
     path.write_text(json.dumps(entries))
     module.collect(artifacts, candidate, False)
     notes = module.install_notes(module.load_bundle(candidate), "owner/repo", "v1.2.0.dev1")
-    assert "muse-inference pull glimmer_1_0" in notes
+    assert "muse-inference pull glimmer\n" in notes
     assert (f"For `{ROCM}`, run instead:" in notes) is bool(quickstart)
     assert ("muse-inference serve --model /path/to/model.ptn" in notes) is bool(quickstart)
 
@@ -628,8 +628,7 @@ def test_rocm_release_row_is_github_only_and_built_from_source():
 
     entry = json.loads((ROOT / ".github/release-platforms.json").read_text())["linux-x86_64-rocm-10_0"]
     assert entry["local_version"] == "rocm10.0" and entry["wheel_tag"] == "py3-none-manylinux_2_34_x86_64"
-    # The catalog's native default makes the shared pull and serve quickstart work on ROCm too.
-    assert "quickstart" not in entry
+    assert entry["quickstart"] == ["muse-inference pull 1.0", "muse-inference serve"]
     workflow = yaml.load((ROOT / ".github/workflows/rocm_wheel.yml").read_text(), Loader=yaml.BaseLoader)
     steps = workflow["jobs"]["build"]["steps"]
     build = next(s for s in steps if "python -m build --wheel" in s.get("run", ""))

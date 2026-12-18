@@ -1,6 +1,6 @@
 # muse-inference
 
-Run Meta's Muse models on your own machine. No API key needed. Starts with [Muse Glimmer 30B](https://ai.meta.com/research/publications/muse-glimmer-30b-an-on-device-agentic-model/).
+Run Meta's Muse models on your own machine. Local inference needs no API key.
 
 You need macOS 26.2 or newer on Apple silicon, or Linux with an NVIDIA GPU or an AMD GPU supported by ROCm 10.0. Python 3.11+.
 
@@ -47,14 +47,35 @@ uv pip install muse-inference
 uv pip install ./muse_inference-*.whl
 ```
 
-**Run the inference engine:**
+**Run the inference engine on Mac or NVIDIA CUDA**
 
 ```sh
 muse-inference pull glimmer
 muse-inference serve
 ```
 
-The server listens at `http://127.0.0.1:8000`.
+`pull glimmer` selects a text-only [Glimmer 1.5 checkpoint](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-ExecuTorch). If the repository is private, sign in with `hf auth login` using an account with access.
+
+| Hardware | Default checkpoint | Download |
+| --- | --- | --- |
+| Apple silicon | `metal-int4-text` | 16.2 GB |
+| NVIDIA below SM80 | Unsupported | — |
+| NVIDIA SM80 through SM119 or unknown compute capability | `cuda-int4-text` | 16.5 GB |
+| NVIDIA SM120 (compute capability 12.0) | `cuda-nvfp4-text` | 17.6 GB |
+| NVIDIA SM121 or newer | Explicit selection required | — |
+
+CUDA selection uses the first device visible to the driver. Set `CUDA_VISIBLE_DEVICES` before pulling and serving to choose a GPU. NVFP4 requires SM120 exactly. INT4 requires SM80 or newer. On SM121 or newer, automatic selection stops before downloading. To select INT4 explicitly, run `muse-inference pull glimmer --variant cuda-int4-text`.
+
+**Run on AMD ROCm or use image input on any supported platform**
+
+Glimmer 1.5 has no ROCm export. On ROCm, `pull glimmer` returns an error. Select [Glimmer 1.0](https://ai.meta.com/research/publications/muse-glimmer-30b-an-on-device-agentic-model/) explicitly.
+
+```sh
+muse-inference pull 1.0
+muse-inference serve
+```
+
+The server listens at `http://127.0.0.1:8000`. Upgrading keeps your previous selection. To switch checkpoints, run the relevant `pull` command and restart the server.
 
 On the CPU (`--native-device cpu`, or no GPU), a `.ptn` model is served with half as many threads as there are
 CPUs the server may run on, at least one. On a multi-socket host, pin its CPUs and memory to one
@@ -64,13 +85,22 @@ another socket's memory stays there until its cache is dropped, and decoding rea
 ## Other setup options
 
 <details>
-<summary>Serve a local release-candidate model</summary>
+<summary>Remove a cached CUDA checkpoint</summary>
 
-Set `MODEL_PATH` to your local `.pte` or `.ptn` file and pass its matching tokenizer folder. For example, with the bundled Glimmer 1.5 tokenizer:
+For Glimmer 1.5 on CUDA, `muse-inference pull glimmer --remove` removes the selected variant even if the visible GPU changes. Without a matching selection, it removes the only complete download. If both are cached, specify which one to remove, for example `muse-inference pull glimmer --variant cuda-int4-text --remove`.
+
+</details>
+
+<details>
+<summary>Serve a local model</summary>
+
+Set `MODEL_PATH` to your local `.pte` or `.ptn` file. Local paths use Glimmer 1.5 by default.
 
 ```sh
-muse-inference serve --model "$MODEL_PATH" --tokenizer tokenizers/glimmer_1_5
+muse-inference serve --model "$MODEL_PATH"
 ```
+
+For a local Glimmer 1.0 export, add `--tokenizer tokenizers/glimmer_1_0`.
 
 For CUDA, export directly with ExecuTorch and keep `aoti_cuda_blob.ptd` beside the `.pte`. The worker uses the model’s Helion prefill kernels (attention and any int4 × int8 GEMMs) by default on a matching GPU. Otherwise it uses the standard kernels. Serving does not require the Helion Python package.
 
@@ -87,7 +117,7 @@ A `.ptn` model reads images through a separate vision package, a `.ptn` exported
 muse-inference serve --model /path/to/model.ptn --native-vision-ptn /path/to/vision.ptn
 ```
 
-A catalog variant can name it as `vision`; `pull` then downloads it with the model, as `pull glimmer` does on the ROCm build. The launcher refuses a vision package whose recorded source differs from the model's. DFlash stays on with images when the installed launcher supports it; otherwise `serve` turns it off and prints one line. A conversation holds one image: to ask about another, send it without the earlier `image_url` part.
+A catalog variant can name it as `vision`. The ROCm build downloads the vision package alongside the model with `pull 1.0`. The launcher refuses a vision package whose recorded source differs from the model's. DFlash stays on with images when the installed launcher supports it. Otherwise `serve` turns it off and prints one line. A conversation holds one image. To ask about another, send it without the earlier `image_url` part.
 
 </details>
 
@@ -162,7 +192,7 @@ messages = [{"role": "user", "content": "Give a coffee shop on the moon a taglin
 print(g.chat(messages)["choices"][0]["message"]["content"])
 ```
 
-With an image:
+With a vision-capable model such as Glimmer 1.0:
 
 ```python
 print(g.generate("What's in this photo?", image="photo.jpg"))
@@ -178,17 +208,18 @@ print(Client().generate("What happens in this clip?", video=sys.argv[1]))
 ```
 
 ```sh
-muse-inference serve --model /path/to/model.pte --tokenizer tokenizers/glimmer_1_5 \
-  --no-dflash describe.py -- clip.mp4
+muse-inference serve --model /path/to/model.pte --no-dflash describe.py -- clip.mp4
 ```
 
 ### 4. HTTP API
+
+Use the ID from `GET /v1/models`. Glimmer 1.5 uses `glimmer_1_5` and the Glimmer 1.0 download uses `muse-glimmer-30B`.
 
 ```sh
 curl http://127.0.0.1:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{
-    "model": "muse-glimmer-30B",
+    "model": "glimmer_1_5",
     "messages": [{"role": "user", "content": "Say hello."}],
     "max_tokens": 500,
     "reasoning_effort": "low"

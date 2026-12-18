@@ -163,7 +163,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--native-device", choices=["auto", "gpu", "cpu"],
                         help="device for a .ptn; gpu fails the smoke when the GPU backend does not load")
     parser.add_argument("--tokenizer", type=bundled_tokenizer,
-                        help="bundled tokenizer profile for a model other than the default, e.g. tokenizers/glimmer_1_5")
+                        help="bundled tokenizer profile for a model other than the default, e.g. tokenizers/glimmer_1_0")
     parser.add_argument("--token-budget-scale", type=positive_int, default=1,
                         help="multiply each smoke turn's token budget above 1, for models that reason longer")
     args = parser.parse_args(argv)

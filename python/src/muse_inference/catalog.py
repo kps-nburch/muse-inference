@@ -116,11 +116,17 @@ class ModelSource(ModelExport):
     repo_id: str
     revision: str
     directory: str
+    # Selection preference is separate from the kernels' compatibility limits.
+    prefer_from_sm: int | None = Field(default=None, gt=0)
+    min_sm: int | None = Field(default=None, gt=0)
+    max_sm: int | None = Field(default=None, gt=0)
     # Set from the backend group; a variant's declared files must agree with it.
     engine: Literal["pte", "native"] | None = None
 
     @model_validator(mode="after")
-    def engine_matches_files(self):
+    def validate_source(self):
+        if self.min_sm is not None and self.max_sm is not None and self.min_sm > self.max_sm:
+            raise ValueError("min_sm cannot exceed max_sm")
         declared = engine_of(self.files, self.vision)
         if self.engine is not None and declared is not None and declared != self.engine:
             raise ValueError(f"A {self.engine} variant cannot export a {'.ptn' if declared == 'native' else '.pte'}")
@@ -129,6 +135,16 @@ class ModelSource(ModelExport):
     def runs_on(self) -> str:
         """The engine this export needs; undeclared legacy exports are .pte."""
         return self.engine or engine_of(self.files, self.vision) or "pte"
+
+    def sm_mismatch(self, sm: int | None) -> str | None:
+        """Describe an incompatible CUDA device. Unknown hardware keeps the catalog fallback."""
+        if sm is None:
+            return None
+        if self.min_sm is not None and sm < self.min_sm:
+            return f"minimum SM{self.min_sm}"
+        if self.max_sm is not None and sm > self.max_sm:
+            return f"maximum SM{self.max_sm}"
+        return None
 
     @field_validator("directory")
     @classmethod

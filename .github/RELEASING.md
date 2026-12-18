@@ -6,7 +6,7 @@ and publishes them together on GitHub Releases.
 
 ## Adding a model release
 
-Stage a canonical model’s `serving` profile in `models.yaml` as soon as its tokenizer is packaged. Use `backends: {}` until real exports exist: the profile is not a downloadable checkpoint. The `glimmer_1_5` profile and `"1.5"` alias are staged this way. Never point an existing family alias at an empty profile.
+Stage a canonical model’s `serving` profile in `models.yaml` as soon as its tokenizer is packaged. Use `backends: {}` until real exports exist. Never point an existing family alias at an empty profile.
 
 A platform can have one backend group per engine: a `.pte` group and a native
 group whose variants are `.ptn` exports. A group's engine comes from its
@@ -23,7 +23,7 @@ which is listed in `files`, and `pull` downloads it with the model. The
 ExecuTorch revision the wheels pin serves native vision; the CI image smoke
 still covers only the CUDA `.pte` export.
 
-When Glimmer 1.5 is ready, fill in its Metal and CUDA `backends` with tested default variants, immutable Hub revisions, and complete export file lists. Then change `glimmer: glimmer_1_0` to `glimmer: glimmer_1_5` and ship the updated catalog in a new wheel. Keep `"1.0": glimmer_1_0` and its exports. `pull glimmer` saves the selected `.pte` and `serving.tokenizer` together; bare `serve` uses that saved pair offline. Updating the wheel alone does not change a user's existing selection.
+The `glimmer` alias points to `glimmer_1_5`. Its text exports support Metal and CUDA. Until a native export is available, the ROCm wheel rejects `pull glimmer` and its quickstart uses `pull 1.0`. Keep `"1.0": glimmer_1_0` and its exports. A pull saves the selected model and tokenizer together. Bare `serve` uses that saved pair offline. Updating the wheel alone does not change a user's existing selection.
 
 The canonical name is the default OpenAI model ID. Glimmer 1.0 sets `serving.model_id` for existing API clients. A release profile supplies the worker, tokenizer, tool parser and agent reasoning levels. A variant inherits the profile and can override individual fields, including its API ID. An empty `reasoning_efforts` list disables reasoning controls in agent launches.
 
@@ -163,7 +163,7 @@ every ROCm runner then builds the wheel's host code with ROCm's clang, the same
 compiler for every release wheel. Unset, the build uses the system compiler.
 Set `MUSE_INFERENCE_ROCM_MODEL_PATH` to a `.ptn`. When that model needs them, set
 `MUSE_INFERENCE_ROCM_TOKENIZER` to its bundled tokenizer profile (e.g.
-`tokenizers/glimmer_1_5`) and `MUSE_INFERENCE_ROCM_SMOKE_BUDGET_SCALE` to a
+`tokenizers/glimmer_1_0`) and `MUSE_INFERENCE_ROCM_SMOKE_BUDGET_SCALE` to a
 positive integer that multiplies the smoke's per-turn token budgets (e.g. `4`
 for a model that reasons longer). The ROCm test reports are kept 7 days. The
 test job reads the
@@ -209,6 +209,15 @@ versions, bundled-library placement, and runtime search paths.
 The wheel bundles the GNU C++ runtime. Installing and serving need no PyTorch,
 compiler, or CUDA toolkit, only the NVIDIA driver. Source builds use PyTorch
 2.15.0 with CUDA 13.2 for code generation and native headers.
+
+For Glimmer 1.5, `cuda-int4-text` is the CUDA fallback. A variant's
+`prefer_from_sm` sets the lowest compute capability at which it becomes
+the preferred download. The `min_sm` and `max_sm` limits apply to both
+automatic and explicit pulls when the device is known. INT4 has a compute_80
+PTX fallback. NVFP4 has SM120 kernels only, so both limits are 120. On SM121
+or newer, automatic selection and explicit NVFP4 pulls fail before download.
+Users can select `--variant cuda-int4-text` explicitly. Both `pull` and
+`pull --list` use CUDA device 0 after visibility filtering.
 
 `glimmer_1_0` has five CUDA variants in `models.yaml`. The recommended 17G
 image-and-text DFlash2 export uses a 131,056-token context. The four earlier

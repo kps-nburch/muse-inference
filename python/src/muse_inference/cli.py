@@ -48,8 +48,10 @@ def parser() -> argparse.ArgumentParser:
         prog="muse-inference", description="Run Meta’s Muse models locally",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Quickstart:
-  muse-inference pull glimmer_1_0
+  muse-inference pull glimmer
   muse-inference serve
+
+On ROCm, use muse-inference pull 1.0. Glimmer 1.5 requires Metal or CUDA.
 
 Run muse-inference pull --help or muse-inference serve --help for options.""",
     )
@@ -59,22 +61,24 @@ Run muse-inference pull --help or muse-inference serve --help for options.""",
         "pull", help="Download or select a model", allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Select the model for the next serve. Complete downloads are reused offline.\n"
+        "Glimmer 1.5 uses NVFP4 on SM120 and INT4 on SM80 through SM119. On SM121 or newer,\n"
+        "pass --variant cuda-int4-text. On ROCm, pull 1.0.\n"
         "A running server keeps its current model until restarted.",
         epilog="""Examples:
   muse-inference pull --list
   muse-inference pull glimmer
-  muse-inference pull glimmer_1_0
-  muse-inference pull glimmer_1_0 --variant <folder-name>
-  muse-inference pull glimmer_1_0 --force
+  muse-inference pull 1.0
+  muse-inference pull glimmer --variant <folder-name>
+  muse-inference pull glimmer --force
   muse-inference pull --remove
-  muse-inference pull glimmer_1_0 --variant <folder-name> --remove""",
+  muse-inference pull glimmer --variant <folder-name> --remove""",
     )
     command.add_argument(
-        "model_name", nargs="?", help="Model name or family alias from --list (e.g. glimmer_1_0 or glimmer)"
+        "model_name", nargs="?", help="Model name or family alias from --list (e.g. glimmer or glimmer_1_5)"
     )
     command.add_argument(
         "--variant",
-        help="Checkpoint folder name; defaults to the model's preferred variant",
+        help="Checkpoint folder name. Downloads default to the model's preferred variant.",
     )
     actions = command.add_mutually_exclusive_group()
     actions.add_argument(
@@ -86,7 +90,7 @@ Run muse-inference pull --help or muse-inference serve --help for options.""",
     )
     actions.add_argument(
         "--remove", action="store_true",
-        help="Delete the specified download, or the selected model when no model name is given",
+        help="Delete the specified download or the current selection. Use --variant to disambiguate cached CUDA exports.",
     )
     # Help must remain usable even when the serving defaults need repair.
     try:
@@ -126,7 +130,7 @@ by the client on each request.""",
         "otherwise use the selected model")
     command.add_argument(
         "--tokenizer", type=tokenizer_folder, metavar="DIR",
-        help="Tokenizer folder: an absolute path or a bundled path such as tokenizers/glimmer_1_5",
+        help=f"Absolute or bundled tokenizer folder (default for --model: {default_value('tokenizer')})",
     )
     targets = command.add_mutually_exclusive_group()
     targets.add_argument("target", nargs="?", help="Client name or path to a Python script")

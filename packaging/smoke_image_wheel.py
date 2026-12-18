@@ -119,6 +119,9 @@ def server_command(model: Path | None, entries: int | None, port: int) -> list[s
         *serve,
         "--model",
         str(model),
+        # The local vision fixtures and image token offsets are for Glimmer 1.0.
+        "--tokenizer",
+        "tokenizers/glimmer_1_0",
         *mode,
         "--concurrency",
         "4",

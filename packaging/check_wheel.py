@@ -278,7 +278,8 @@ for name, release in catalog.models.items():
             model = next((file for file in locations[target].files or () if is_model(file)), '')
             native = Path(model).suffix == '.ptn'
             if native == rocm:
-                check(_model_source(name, variant), ptn if native else pte)
+                # Validate every profile for this engine, regardless of the build host's GPU.
+                check(_model_source(name, variant, servable=False), ptn if native else pte)
 if rocm and not workers:
     check(catalog.models[catalog.resolve('glimmer')].serving, ptn)
 assert tokenizers and workers, f'No packaged model for {target}'

@@ -104,6 +104,7 @@ def test_image_server_mode_and_required_companions(tmp_path, monkeypatch, vision
             smoke.server_command(model, 8, 1234)
         model.with_name("aoti_cuda_blob.ptd").touch()
     cmd = smoke.server_command(model, 8, 1234)
+    assert cmd[cmd.index("--tokenizer") + 1] == "tokenizers/glimmer_1_0"
     assert expected_mode in cmd and cmd[cmd.index("--dflash-n-draft") + 1] == drafts
     model.with_name("pos_embed.bin").unlink()
     with pytest.raises(ValueError, match="vision-enabled PTE"):

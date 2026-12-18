@@ -312,7 +312,7 @@ def test_positional_opencode_launch(run_launch):
 
 
 @pytest.mark.parametrize("model_id,health,expected", [
-    ("muse-glimmer-30B", 200, 17), ("other", 200, 1), ("muse-glimmer-30B", 503, 1),
+    ("glimmer_1_5", 200, 17), ("muse-glimmer-30B", 200, 17), ("other", 200, 1), ("muse-glimmer-30B", 503, 1),
 ])
 def test_attach_script_preserves_existing_service(tmp_path, model_id, health, expected):
     class Handler(BaseHTTPRequestHandler):
@@ -368,10 +368,10 @@ def test_launch_waits_for_server_and_preserves_exit_code(run_launch, tmp_path, h
             assert muse["key"] == "existing-cloud-key"
             assert muse["config"] == {
                 "baseUrl": url,
-                "id": "muse-glimmer-30B",
+                "id": "glimmer_1_5",
                 "contextWindow": 4096,
                 "maxTokens": 1024,
-                "reasoningEfforts": ["low", "medium", "high"],
+                "reasoningEfforts": ["low", "medium", "high", "xhigh"],
                 "input": ["text"],
             }
             assert muse["args"] == [
@@ -380,18 +380,18 @@ def test_launch_waits_for_server_and_preserves_exit_code(run_launch, tmp_path, h
                 "--provider",
                 "muse-inference",
                 "--model",
-                "muse-glimmer-30B",
+                "glimmer_1_5",
             ]
         elif client == "omp":
-            local_model = "muse-inference/muse-glimmer-30B"
+            local_model = "muse-inference/glimmer_1_5"
             assert muse["key"] == "existing-cloud-key"
             assert muse["skip_setup"] == "1"
             assert muse["config"] == {
                 "baseUrl": url,
-                "id": "muse-glimmer-30B",
+                "id": "glimmer_1_5",
                 "contextWindow": 4096,
                 "maxTokens": 1024,
-                "reasoningEfforts": ["low", "medium", "high"],
+                "reasoningEfforts": ["low", "medium", "high", "xhigh"],
                 "input": ["text"],
             }
             assert muse["args"] == [
@@ -412,22 +412,22 @@ def test_launch_waits_for_server_and_preserves_exit_code(run_launch, tmp_path, h
             assert muse["args"] == ["--standalone"]
             assert muse["key"] == "existing-cloud-key"
             config = muse["config"]
-            assert config["model"] == config["agents"]["title"]["model"] == "muse-inference/muse-glimmer-30B#low"
+            assert config["model"] == config["agents"]["title"]["model"] == "muse-inference/glimmer_1_5#low"
             assert config["plugins"] == [Path(launch.__file__).with_name("opencode").resolve().as_uri()]
             provider = config["providers"]["muse-inference"]
             assert provider["settings"] == {"baseURL": url, "apiKey": "muse-inference"}
             assert provider["package"] == "@opencode/ai/providers/openai-compatible"
-            model = provider["models"]["muse-glimmer-30B"]
+            model = provider["models"]["glimmer_1_5"]
             assert model["limit"] == {"context": 4096, "output": 1024}
             assert model["capabilities"]["input"] == model["capabilities"]["output"] == ["text"]
-            assert model["capabilities"]["reasoning"]["effort"] == ["low", "medium", "high"]
+            assert model["capabilities"]["reasoning"]["effort"] == ["low", "medium", "high", "xhigh"]
             assert model["compatibility"] == {"maxTokensField": "max_tokens", "supportsPromptCacheKey": False}
         elif client == "hermes":
             assert muse["key"] == "existing-cloud-key"
             assert muse["openai_key"] == "muse-inference"
             assert muse["openai_url"] == url
             assert muse["args"] == [
-                "chat", "--cli", "--provider", "custom", "--model", "muse-glimmer-30B",
+                "chat", "--cli", "--provider", "custom", "--model", "glimmer_1_5",
                 "--base-url", url, "--api-key", "muse-inference", "--reasoning", "low",
             ]
         else:
@@ -436,7 +436,7 @@ def test_launch_waits_for_server_and_preserves_exit_code(run_launch, tmp_path, h
                 "--provider",
                 "openrouter",
                 "--model",
-                "muse-glimmer-30B",
+                "glimmer_1_5",
                 "--base-url",
                 url,
             ]
@@ -650,7 +650,7 @@ def test_webui_launch_and_shutdown_preserves_hud(run_launch, tmp_path, sig):
         assert env["WEBUI_AUTH"] == env["ENABLE_PERSISTENT_CONFIG"] == "false"
         assert env["RAG_EMBEDDING_MODEL"] == ""
         assert env["ENABLE_FOLLOW_UP_GENERATION"] == "false"
-        assert env["DEFAULT_MODELS"] == "muse-glimmer-30B"
+        assert env["DEFAULT_MODELS"] == "glimmer_1_5"
         assert "PYTHONPATH" not in env and "WEBUI_SECRET_KEY" not in env
         assert json.loads(env["OPENAI_API_CONFIGS"])["0"]["headers"] == {
             "x-session-affinity": "{{CHAT_ID}}"

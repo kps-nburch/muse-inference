@@ -34,6 +34,7 @@ from .catalog import (
     MODEL_SUFFIXES,
     ModelExport,
     ModelSource,
+    ModelVersion,
     ServingProfile,
     engine_of,
     is_model,
@@ -66,12 +67,67 @@ def served_engines() -> set[str]:
     return {"native"} if installed_backend() in NATIVE_BACKENDS else {"pte"}
 
 
+def cuda_sm() -> int | None:
+    """Compute capability of CUDA device 0, respecting CUDA_VISIBLE_DEVICES without needing PyTorch."""
+    import ctypes
+
+    try:
+        driver = ctypes.CDLL("libcuda.so.1")
+        device = ctypes.c_int()
+        if driver.cuInit(0) or driver.cuDeviceGet(ctypes.byref(device), 0):
+            return None
+        # CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR and _MINOR in cuda.h.
+        major, minor = ctypes.c_int(), ctypes.c_int()
+        if driver.cuDeviceGetAttribute(ctypes.byref(major), 75, device):
+            return None
+        if driver.cuDeviceGetAttribute(ctypes.byref(minor), 76, device):
+            return None
+        return major.value * 10 + minor.value
+    except (OSError, AttributeError):
+        return None
+
+
+def _cuda_variants(model: ModelVersion, target: str, engines: set[str]) -> dict[str, ModelSource]:
+    """CUDA exports with device-specific selection or compatibility rules."""
+    if target != "linux-x86_64" or "pte" not in engines:
+        return {}
+    return {
+        name: source
+        for name, locations in model.variants.items()
+        if (source := locations.get(target)) and source.runs_on() == "pte"
+        and (source.prefer_from_sm or source.min_sm or source.max_sm)
+    }
+
+
+def _variant_for_device(
+    model: ModelVersion, target: str, engines: set[str], requested: str | None = None,
+) -> tuple[str | None, int | None]:
+    """Return the chosen variant and the SM used to check it, probing CUDA at most once."""
+    default = requested if requested is not None else model.default_for(target, engines)
+    candidates = _cuda_variants(model, target, engines)
+    if not candidates or default is None or (requested is not None and requested not in candidates):
+        return default, None
+    sm = cuda_sm()
+    if requested is not None or sm is None:
+        return default, sm
+    choices = (
+        (source.prefer_from_sm, name) for name, source in candidates.items()
+        if source.prefer_from_sm is not None and source.prefer_from_sm <= sm
+    )
+    return max(choices, default=(0, default))[1], sm
+
+
 def unservable(version: str, variant: str, target: str, engine: str) -> str:
     if engine == "native":
         return (
             f"This installation cannot serve {version!r} variant {variant!r} for {target}: it is a .ptn export, "
             "and this worker lacks ExecuTorch's native backend. Install the +rocm10.0 wheel from GitHub "
             "Releases to serve .ptn exports."
+        )
+    if version == "glimmer_1_5":
+        return (
+            "Glimmer 1.5 has no ROCm (.ptn) export. Run muse-inference pull 1.0 "
+            "or serve a local .ptn with --model."
         )
     return (
         f"This ROCm build serves .ptn exports, and {version!r} variant {variant!r} for {target} is not one. "
@@ -80,31 +136,36 @@ def unservable(version: str, variant: str, target: str, engine: str) -> str:
     )
 
 
-def _model_source(version: str, variant: str | None = None, *, servable: bool = True) -> ModelSource:
+def _model_source(
+    version: str, variant: str | None = None, *, servable: bool = True, selected: PulledModel | None = None,
+) -> ModelSource:
     """The catalog source of a model version and variant; servable checks this build can run it (pull, not remove)."""
     catalog = load_catalog()
+    requested_name = version
     version = catalog.resolve(version)
     model = catalog.models[version]
     if not model.variants:
         raise ValueError(f"No downloadable checkpoint exports are configured for {version!r} in this catalog.")
     target = f"{platform.system().lower()}-{platform.machine().lower()}"
     engines = served_engines()
+    sm = None
+    if servable:
+        variant, sm = _variant_for_device(model, target, engines, variant)
+    elif variant is None:
+        variant = _variant_for_removal(model, target, engines, selected)
     if variant is None:
-        # The first default, in catalog order, that this installation's worker can serve.
-        variant = model.default_for(target, engines)
-        if variant is None:
-            supported = {key for sources in model.variants.values() for key in sources}
-            defaults = model.defaults_for(target)
-            if defaults:
-                # Every default needs an engine this worker lacks: refuse before downloading.
-                first = defaults[0]
-                raise ValueError(unservable(version, first, target, model.variants[first][target].runs_on()))
-            if target in supported:
-                raise ValueError(f"No default variant for {target}. Choose one with --variant.")
-            raise ValueError(
-                f"Model version {version!r} is not supported on this platform ({target}). "
-                f"Supported platforms: {', '.join(sorted(supported))}."
-            )
+        supported = {key for sources in model.variants.values() for key in sources}
+        defaults = model.defaults_for(target)
+        if defaults:
+            # Every default needs an engine this worker lacks: refuse before downloading.
+            first = defaults[0]
+            raise ValueError(unservable(version, first, target, model.variants[first][target].runs_on()))
+        if target in supported:
+            raise ValueError(f"No default variant for {target}. Choose one with --variant.")
+        raise ValueError(
+            f"Model version {version!r} is not supported on this platform ({target}). "
+            f"Supported platforms: {', '.join(sorted(supported))}."
+        )
     if variant not in model.variants:
         raise ValueError(
             f"Unknown variant {variant!r} for model version {version!r}. "
@@ -122,6 +183,13 @@ def _model_source(version: str, variant: str | None = None, *, servable: bool = 
         # Refuse before downloading an export this installation's worker cannot run. A directory-only entry
         # declares no engine; pull checks the model it lists below.
         raise ValueError(unservable(version, variant, target, engine))
+    if mismatch := source.sm_mismatch(sm):
+        fallback = model.default_for(target, engines)
+        hint = ""
+        alternative = model.variants.get(fallback, {}).get(target) if fallback else None
+        if alternative and fallback != variant and not alternative.sm_mismatch(sm):
+            hint = f" Run muse-inference pull {requested_name} --variant {fallback}."
+        raise ValueError(f"{variant} does not support SM{sm} ({mismatch}).{hint}")
     if servable and source.files is not None:
         # A directory-only entry names its model once pull lists the export; check it there.
         model_file = next(name for name in source.files if is_model(name) and name != source.vision)
@@ -151,8 +219,8 @@ def _check_servable(model: str, export: str) -> None:
 def missing_model_hint() -> str:
     """What serve asks for when no model is set or pulled: this build's catalog route or a local model."""
     if installed_backend() == "rocm":
-        return "Pass --model /path/to/model.ptn; the bundled catalog lists no .ptn yet."
-    return "Run muse-inference pull glimmer_1_0 or pass --model /path/to/model.pte."
+        return "Run muse-inference pull 1.0 or pass --model /path/to/model.ptn."
+    return "Run muse-inference pull glimmer or pass --model /path/to/model.pte."
 
 
 def default_model_file() -> Path:
@@ -168,23 +236,31 @@ def default_model() -> PulledModel | None:
         return None
     if value.startswith("{"):
         try:
-            return PulledModel.model_validate_json(value)
+            selected = PulledModel.model_validate_json(value)
         except ValueError as error:
             raise ValueError(
                 "Saved model selection is invalid. Run muse-inference pull --remove to reset it."
             ) from error
-    # Existing installations stored only the model path.
-    return PulledModel(path=Path(value))
+    else:
+        selected = PulledModel(path=Path(value))
+    # Before serving profiles, pull saved only Glimmer 1.0 checkpoints, either
+    # as a path or as JSON with export settings. Keep those usable offline.
+    if selected.model_id is None and selected.tokenizer is None and selected.path.suffix == ".pte":
+        selected.model_id = "muse-glimmer-30B"
+        selected.tokenizer = "tokenizers/glimmer_1_0"
+    return selected
 
 
-def _cached_snapshot(source: ModelSource) -> Path | None:
-    """The cached snapshot folder that holds every file the export lists, found without contacting the Hub."""
+def _cached_snapshot(source: ModelSource, *, allow_partial: bool = False) -> Path | None:
+    """Find a local snapshot containing all listed files, or at least one when checking a selection."""
     snapshot = None
     for name in source.files:
         relative = PurePosixPath(source.directory) / name
         cached = try_to_load_from_cache(source.repo_id, str(relative), revision=source.revision)
         if not isinstance(cached, str):
             # Not cached, or cached as missing on the Hub.
+            if allow_partial:
+                continue
             return None
         root = Path(cached)
         for _ in relative.parts:
@@ -207,7 +283,7 @@ def _missing_cached_files(source: ModelSource) -> list[str]:
     return missing if len(missing) < len(source.files or ()) else []
 
 
-def _local_export(source: ModelSource) -> tuple[Path, list[Path]] | None:
+def _local_export(source: ModelSource, *, allow_partial: bool = False) -> tuple[Path, list[Path]] | None:
     """Inspect an existing snapshot without contacting the Hub or downloading files."""
     try:
         snapshot = Path(snapshot_download(
@@ -216,7 +292,7 @@ def _local_export(source: ModelSource) -> tuple[Path, list[Path]] | None:
     except LocalEntryNotFoundError:
         # A pull fetches only the files an export lists, and huggingface_hub 2.x calls such a snapshot
         # incomplete. Then look the listed files up one by one; nothing else in the repository matters.
-        snapshot = _cached_snapshot(source) if source.files is not None else None
+        snapshot = _cached_snapshot(source, allow_partial=allow_partial) if source.files is not None else None
         if snapshot is None:
             return None
     directory = snapshot / source.directory
@@ -298,10 +374,15 @@ def list_models(version: str | None = None) -> None:
                     name for name in path_matches
                     if _served_choice(model.variants[name][target]) == _served_choice(selected)
                 }
+            recommended, sm = _variant_for_device(model, target, engines)
             for name in variants:
                 source = model.variants[name][target]
                 local = exports[name]
-                labels = ["recommended"] if name == model.default_for(target, engines) else []
+                labels = []
+                if source.sm_mismatch(sm):
+                    labels.append(f"unsupported on SM{sm}")
+                elif name == recommended:
+                    labels.append("recommended")
                 if source.runs_on() not in engines:
                     labels.append("needs the native backend" if source.runs_on() == "native" else "needs a .pte backend")
                 is_selected = False
@@ -319,6 +400,32 @@ def list_models(version: str | None = None) -> None:
         print("  No models available for this platform.")
 
 
+def _variant_for_removal(
+    model: ModelVersion, target: str, engines: set[str], selected: PulledModel | None,
+) -> str | None:
+    """Resolve a hardware-dependent default from local files, never the currently visible GPU."""
+    default = model.default_for(target, engines)
+    candidates = _cuda_variants(model, target, engines)
+    if not candidates or default is None:
+        return default
+    if fallback := model.variants.get(default, {}).get(target):
+        candidates[default] = fallback
+    complete = []
+    for name, source in candidates.items():
+        # A selected export missing its sidecar must not redirect removal to a different variant.
+        local = _local_export(source, allow_partial=True)
+        if local is None:
+            continue
+        path, files = local
+        if selected and _entry_path(path) == _entry_path(selected.path):
+            return name
+        if all(file.is_file() for file in files):
+            complete.append(name)
+    if len(complete) > 1:
+        raise ValueError(f"Multiple variants are downloaded. Choose one with --variant: {', '.join(sorted(complete))}.")
+    return complete[0] if complete else default
+
+
 def remove_model(version: str | None = None, variant: str | None = None) -> Path | None:
     try:
         selected = default_model()
@@ -330,7 +437,7 @@ def remove_model(version: str | None = None, variant: str | None = None) -> Path
         selected = None
     if version is not None:
         # An export another installation pulled can still be removed by name.
-        source = _model_source(version, variant, servable=False)
+        source = _model_source(version, variant, servable=False, selected=selected)
         local = _local_export(source)
         # Variants can share files, so a variant counts as downloaded only with every file it declares.
         if local is None or (source.files is not None and not all(p.is_file() for p in local[1])):

@@ -608,17 +608,23 @@ def test_pulled_dflash_setting_and_explicit_overrides(hub, monkeypatch, tmp_path
     assert serve.call_args.args[1].context == 131072
 
 
-def test_legacy_default_path_still_serves(hub, monkeypatch):
+@pytest.mark.parametrize("path_only", [True, False])
+def test_legacy_default_keeps_glimmer_1_0_profile(hub, monkeypatch, path_only):
     model = hub.snapshot / "old.pte"
     model.parent.mkdir(parents=True)
     model.write_bytes(b"old model")
     hub.state.parent.mkdir()
-    hub.state.write_text(str(model) + "\n")
+    saved = str(model) if path_only else download.PulledModel(path=model).model_dump_json(exclude_none=True)
+    hub.state.write_text(saved + "\n")
     serve = Mock()
     monkeypatch.setattr(runtime, "serve", serve)
     assert main(["serve"]) == 0
     assert serve.call_args.args[0] == model
-    assert serve.call_args.args[1].dflash is False
+    settings = serve.call_args.args[1]
+    assert settings.dflash is False
+    assert settings.model_id == "muse-glimmer-30B"
+    assert settings.tokenizer == "tokenizers/glimmer_1_0"
+    assert settings.reasoning_efforts == ["low", "medium", "high"]
 
 
 @pytest.mark.parametrize("args", [
@@ -1125,16 +1131,266 @@ def test_variant_serving_overrides_inherit_release_defaults(local_models):
 
 
 @pytest.mark.parametrize("system,machine", [("Darwin", "arm64"), ("Linux", "x86_64")])
-def test_glimmer_names_resolve_to_the_same_shipped_checkpoints(monkeypatch, system, machine):
+def test_glimmer_selects_1_5_and_keeps_1_0_available(hub, monkeypatch, capsys, system, machine):
     monkeypatch.setattr(download.platform, "system", lambda: system)
     monkeypatch.setattr(download.platform, "machine", lambda: machine)
+    monkeypatch.setattr(download, "cuda_sm", lambda: 90)
     pinned = download._model_source("glimmer_1_0")
     assert download._model_source("1.0") == pinned
-    catalog = model_catalog.load_catalog()
-    current = download._model_source("glimmer")
-    assert current == download._model_source(catalog.aliases["glimmer"])
-    assert current.files and current.revision and current.tokenizer
     assert pinned.repo_id == "SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE"
+    current = download._model_source("glimmer")
+    assert current == download._model_source("1.5") == download._model_source("glimmer_1_5")
+    assert current.repo_id == "meta-models/Muse-Glimmer-1.5-30B-ExecuTorch"
+    assert main(["pull", "glimmer", "--list"]) == 0
+    listing = capsys.readouterr().out
+    assert "glimmer_1_5 (aliases: 1.5, glimmer)" in listing
+    assert f"{current.directory} [recommended]" in listing
+
+
+@pytest.mark.parametrize("sm,expected", [
+    (None, "int4"), (80, "int4"), (89, "int4"), (100, "int4"), (119, "int4"),
+    (120, "nvfp4"),
+])
+def test_cuda_glimmer_recommends_pulls_and_serves_the_device_variant(hub, monkeypatch, capsys, sm, expected):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "cuda")
+    probe = Mock(return_value=sm)
+    monkeypatch.setattr(download, "cuda_sm", probe)
+    variant = f"cuda-{expected}-text"
+    assert main(["pull", "glimmer", "--list"]) == 0
+    listing = capsys.readouterr().out
+    assert listing.count("[recommended]") == 1 and f"{variant} [recommended]" in listing
+    probe.assert_called_once_with()
+
+    source = download._model_source("1.5")
+    assert source.directory == variant
+    assert download._model_source("glimmer", variant) == source
+    assert download._model_source("glimmer", "cuda-int4-text").directory == "cuda-int4-text"
+    assert source.files == ["model.pte", "aoti_cuda_blob.ptd"]
+    assert set(source.sha256) == set(source.files)
+    assert source.revision == "714575d0b22c7d1b8a2afe35830c648fa6157bb5"
+    names = [f"{variant}/{file}" for file in source.files]
+    files(hub, *names, f"{variant}/provenance/provenance.json")
+    hub.info.sha = source.revision
+    monkeypatch.setattr(download, "_sha256", lambda path: source.sha256[path.name])
+    assert main(["pull", "glimmer"]) == 0
+    assert hub.fetch.call_args_list == [
+        call(source.repo_id, name, revision=source.revision, force_download=False) for name in names
+    ]
+    probe.side_effect = AssertionError("offline serve must not probe the GPU")
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    model, settings = serve.call_args.args
+    assert model == hub.snapshot / names[0]
+    assert settings.model_id == "glimmer_1_5" and settings.tokenizer == "tokenizers/glimmer_1_5"
+    assert settings.dflash and settings.dflash_n_draft == 15
+    assert settings.context == (876544 if expected == "nvfp4" else 1048560)
+    options = runtime.server_options(model, settings)
+    assert options[options.index("--data-path") + 1] == str(hub.snapshot / names[1])
+
+
+@pytest.mark.parametrize("sm,options,variant,minimum", [
+    (75, [], "cuda-int4-text", 80),
+    (79, ["--variant", "cuda-int4-text"], "cuda-int4-text", 80),
+    (75, ["--variant", "cuda-nvfp4-text"], "cuda-nvfp4-text", 120),
+    (80, ["--variant", "cuda-nvfp4-text"], "cuda-nvfp4-text", 120),
+    (119, ["--variant", "cuda-nvfp4-text", "--force"], "cuda-nvfp4-text", 120),
+])
+def test_cuda_minimum_sm_applies_to_pulls_and_listing(hub, monkeypatch, capsys, sm, options, variant, minimum):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "cuda")
+    probe = Mock(return_value=sm)
+    monkeypatch.setattr(download, "cuda_sm", probe)
+    hub.state.parent.mkdir()
+    hub.state.write_text("/previous/model.pte")
+    assert main(["pull", "glimmer", *options]) == 1
+    error = capsys.readouterr().err
+    assert f"{variant} does not support SM{sm} (minimum SM{minimum})" in error
+    assert ("pull glimmer --variant cuda-int4-text" in error) is (sm >= 80)
+    probe.assert_called_once_with()
+    download.snapshot_download.assert_not_called()
+    hub.api.model_info.assert_not_called()
+    hub.fetch.assert_not_called()
+    assert hub.state.read_text() == "/previous/model.pte"
+    assert main(["pull", "glimmer", "--list"]) == 0
+    listing = capsys.readouterr().out
+    assert f"cuda-nvfp4-text [unsupported on SM{sm}]" in listing
+    if sm < 80:
+        assert f"cuda-int4-text [unsupported on SM{sm}]" in listing and "[recommended]" not in listing
+    else:
+        assert "cuda-int4-text [recommended]" in listing
+
+
+def test_cuda_catalog_refuses_inverted_sm_bounds():
+    with pytest.raises(ValueError, match="min_sm cannot exceed max_sm"):
+        model_catalog.ModelSource(repo_id="owner/repo", revision="abc", directory="export", min_sm=121, max_sm=120)
+
+
+@pytest.mark.parametrize("sm", [121, 130])
+@pytest.mark.parametrize("name,options", [
+    ("glimmer", []), ("1.5", ["--force"]), ("glimmer_1_5", ["--variant", "cuda-nvfp4-text"]),
+])
+def test_cuda_refuses_unsupported_nvfp4_before_cache_or_hub(hub, monkeypatch, capsys, sm, name, options):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "cuda")
+    probe = Mock(return_value=sm)
+    monkeypatch.setattr(download, "cuda_sm", probe)
+    hub.state.parent.mkdir()
+    hub.state.write_text("/previous/model.pte")
+    assert main(["pull", name, *options]) == 1
+    error = capsys.readouterr().err
+    assert f"cuda-nvfp4-text does not support SM{sm}" in error
+    assert f"muse-inference pull {name} --variant cuda-int4-text" in error
+    probe.assert_called_once_with()
+    download.snapshot_download.assert_not_called()
+    hub.api.model_info.assert_not_called()
+    hub.fetch.assert_not_called()
+    assert hub.state.read_text() == "/previous/model.pte"
+
+
+def test_sm121_listing_explicit_int4_and_nvfp4_removal(hub, monkeypatch, capsys):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "cuda")
+    monkeypatch.setattr(download, "cuda_sm", lambda: 121)
+    assert main(["pull", "glimmer", "--list"]) == 0
+    listing = capsys.readouterr().out
+    assert "cuda-nvfp4-text [unsupported on SM121]" in listing
+    assert "[recommended]" not in listing
+    assert main(["pull", "glimmer", "--variant", "cuda-nvfp4-text", "--remove"]) == 0
+    assert "Nothing to remove" in capsys.readouterr().out
+    source = download._model_source("glimmer", "cuda-int4-text")
+    files(hub, *(f"{source.directory}/{name}" for name in source.files))
+    monkeypatch.setattr(download, "_sha256", lambda path: source.sha256[path.name])
+    assert main(["pull", "glimmer", "--variant", "cuda-int4-text"]) == 0
+    assert download.default_model().path == hub.snapshot / "cuda-int4-text/model.pte"
+
+
+@pytest.fixture
+def cuda_cache(cached_export, monkeypatch):
+    cache = cached_export
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "cuda")
+    monkeypatch.setattr(download, "cuda_sm", Mock(side_effect=AssertionError("removal must not probe CUDA")))
+    monkeypatch.setattr(download, "snapshot_download", Mock(return_value=str(cache.snapshot)))
+
+    def add(variant, *, select=False, complete=True):
+        source = download._model_source("glimmer", variant, servable=False)
+        paths = [cache.add(f"{variant}/{name}", f"{variant}-{name}")[0]
+                 for name in (source.files if complete else source.files[:1])]
+        if select:
+            download._save_default(paths[0], source)
+        return paths
+
+    return add
+
+
+@pytest.mark.parametrize("selected,other", [
+    ("cuda-int4-text", "cuda-nvfp4-text"), ("cuda-nvfp4-text", "cuda-int4-text"),
+])
+def test_named_cuda_removal_follows_selection_without_a_device(cuda_cache, selected, other):
+    removed = cuda_cache(selected, select=True)
+    kept = cuda_cache(other)
+    assert main(["pull", "glimmer", "--remove"]) == 0
+    assert not any(p.exists() for p in removed)
+    assert all(p.exists() for p in kept)
+    assert download.default_model() is None
+
+
+def test_named_cuda_removal_uses_only_complete_download(cuda_cache):
+    partial = cuda_cache("cuda-int4-text", complete=False)
+    complete = cuda_cache("cuda-nvfp4-text")
+    assert main(["pull", "1.5", "--remove"]) == 0
+    assert not any(p.exists() for p in complete)
+    assert all(p.exists() for p in partial)
+
+
+@pytest.mark.parametrize("snapshot_returned", [True, False])
+def test_named_cuda_removal_keeps_the_other_download_when_selection_is_incomplete(
+    cuda_cache, cached_export, capsys, monkeypatch, snapshot_returned,
+):
+    selected = cuda_cache("cuda-int4-text", select=True, complete=False)
+    other = cuda_cache("cuda-nvfp4-text")
+    if not snapshot_returned:
+        download.snapshot_download.side_effect = LocalEntryNotFoundError("partial snapshot")
+        cached = {str(p.relative_to(cached_export.snapshot)): str(p) for p in selected + other}
+        monkeypatch.setattr(download, "try_to_load_from_cache", lambda repo, name, revision: cached.get(name))
+    assert main(["pull", "glimmer", "--remove"]) == 0
+    assert "Nothing to remove" in capsys.readouterr().out
+    assert all(p.exists() for p in selected + other)
+    assert download.default_model().path == selected[0]
+
+
+@pytest.mark.parametrize("unrelated", [False, True])
+def test_named_cuda_removal_requires_variant_when_ambiguous(cuda_cache, cached_export, capsys, unrelated):
+    int4 = cuda_cache("cuda-int4-text")
+    nvfp4 = cuda_cache("cuda-nvfp4-text")
+    if unrelated:
+        cached_export.state.write_text("/other/model.pte")
+    previous = download.default_model()
+    assert main(["pull", "glimmer_1_5", "--remove"]) == 1
+    error = capsys.readouterr().err
+    assert "--variant" in error and "cuda-int4-text" in error and "cuda-nvfp4-text" in error
+    assert all(p.exists() for p in int4 + nvfp4)
+    assert main(["pull", "glimmer", "--variant", "cuda-nvfp4-text", "--remove"]) == 0
+    assert not any(p.exists() for p in nvfp4)
+    assert all(p.exists() for p in int4)
+    assert download.default_model() == previous
+
+
+def test_cuda_sm_uses_driver_device_zero_and_tolerates_unavailable_cuda(monkeypatch):
+    import ctypes
+
+    driver = Mock()
+    driver.cuInit.return_value = 0
+
+    def get_device(device, ordinal):
+        assert ordinal == 0
+        device._obj.value = 3
+        return 0
+
+    def get_attribute(result, attribute, device):
+        assert device.value == 3
+        result._obj.value = {75: 12, 76: 1}[attribute]
+        return 0
+
+    driver.cuDeviceGet.side_effect = get_device
+    driver.cuDeviceGetAttribute.side_effect = get_attribute
+    monkeypatch.setattr(ctypes, "CDLL", Mock(return_value=driver))
+    assert download.cuda_sm() == 121
+    driver.cuDeviceGetAttribute.side_effect = lambda *_: 1
+    assert download.cuda_sm() is None
+    driver.cuInit.return_value = 100
+    assert download.cuda_sm() is None
+    monkeypatch.setattr(ctypes, "CDLL", Mock(side_effect=OSError))
+    assert download.cuda_sm() is None
+
+
+def test_metal_glimmer_pulls_and_serves_the_pinned_1_5_export(hub, monkeypatch):
+    source = download._model_source("glimmer_1_5")
+    assert source.repo_id == "meta-models/Muse-Glimmer-1.5-30B-ExecuTorch"
+    assert source.revision == "714575d0b22c7d1b8a2afe35830c648fa6157bb5"
+    digest = "43fa4068d0709a7c430ebed4ed8ee642a3778fc69f6767c6a038d0581ac37a6c"
+    assert source.sha256 == {"model.pte": digest}
+    filename = "metal-int4-text/model.pte"
+    files(hub, filename, "metal-int4-text/provenance/provenance.json")
+    hub.info.sha = source.revision
+    monkeypatch.setattr(download, "_sha256", lambda path: digest)
+    assert main(["pull", "glimmer"]) == 0
+    hub.fetch.assert_called_once_with(source.repo_id, filename, revision=source.revision, force_download=False)
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    model, settings = serve.call_args.args
+    assert model == hub.snapshot / filename
+    assert settings.model_id == "glimmer_1_5" and settings.dflash
+    assert settings.tokenizer == "tokenizers/glimmer_1_5"
+    assert settings.reasoning_efforts == ["low", "medium", "high", "xhigh"]
 
 
 def test_remove_selected_export_uses_its_declared_companions(local_models):
@@ -1693,18 +1949,34 @@ local:
         hub.fetch.assert_not_called()
 
 
-def test_the_rocm_build_pulls_the_native_export_of_glimmer(monkeypatch):
+@pytest.mark.parametrize("args", [["glimmer"], ["1.5"], ["glimmer_1_5", "--variant", "cuda-nvfp4-text"]])
+def test_rocm_refuses_glimmer_1_5_before_download(hub, monkeypatch, capsys, args):
     monkeypatch.setattr(download.platform, "system", lambda: "Linux")
     monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
-    source = download._model_source("glimmer")
+    monkeypatch.setattr(download, "cuda_sm", Mock(side_effect=AssertionError("ROCm must not probe CUDA")))
+    hub.state.parent.mkdir()
+    hub.state.write_text("/previous/model.ptn")
+    assert main(["pull", *args]) == 1
+    error = capsys.readouterr().err
+    assert "Glimmer 1.5 has no ROCm" in error and "pull 1.0" in error
+    assert hub.state.read_text() == "/previous/model.ptn"
+    hub.api.model_info.assert_not_called()
+    hub.fetch.assert_not_called()
+    download.snapshot_download.assert_not_called()
+
+
+def test_the_rocm_build_still_pulls_explicit_1_0(monkeypatch):
+    monkeypatch.setattr(download.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
+    source = download._model_source("1.0")
     assert source.directory == "muse-glimmer-k-quant-17G-128K-native"
     assert source.files == ["muse-glimmer-k-quant-17G-128K-native.ptn", "vision.ptn", "dflash.ptn"]
     assert source.dflash and source.dflash_n_draft == 7 and set(source.sha256) == set(source.files)
     assert source.vision == "vision.ptn"
-    # The CUDA wheel keeps its .pte default.
     monkeypatch.setattr(download, "installed_backend", lambda: "cuda")
-    assert download._model_source("glimmer").directory.endswith("-cuda")
+    assert download._model_source("1.0").directory.endswith("-cuda")
 
 
 @pytest.mark.parametrize(("variant", "draft"), [
@@ -1716,7 +1988,7 @@ def test_each_native_variant_serves_with_its_own_draft(hub, monkeypatch, variant
     monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
     # The bundled entry's files and digests, with the placeholder revision swapped for a pin.
-    source = download._model_source("glimmer", variant)
+    source = download._model_source("1.0", variant)
     folder = source.directory
     names = [f"{folder}/{name}" for name in (
         "muse-glimmer-k-quant-17G-128K-native.ptn", "dflash.ptn", "dflash2.ptn", "vision.ptn")]
@@ -1731,7 +2003,7 @@ def test_each_native_variant_serves_with_its_own_draft(hub, monkeypatch, variant
     other = names[2] if draft == "dflash.ptn" else names[1]
     (hub.snapshot / other).parent.mkdir(parents=True, exist_ok=True)
     (hub.snapshot / other).write_bytes(b"other draft")
-    assert main(["pull", "glimmer", "--variant", variant]) == 0
+    assert main(["pull", "1.0", "--variant", variant]) == 0
     assert sorted(item.args[1] for item in hub.fetch.call_args_list) == sorted([names[0], names[3], f"{folder}/{draft}"])
     serve = Mock()
     monkeypatch.setattr(runtime, "serve", serve)
@@ -1747,7 +2019,7 @@ def test_the_plain_native_variant_serves_without_a_draft(hub, monkeypatch, capsy
     monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(download, "installed_backend", lambda: "rocm")
     variant = "muse-glimmer-k-quant-17G-128K-native-plain"
-    folder = download._model_source("glimmer", variant).directory
+    folder = download._model_source("1.0", variant).directory
     base = f"{folder}/muse-glimmer-k-quant-17G-128K-native.ptn"
     vision = f"{folder}/vision.ptn"
     files(hub, base, vision, f"{folder}/dflash.ptn", f"{folder}/dflash2.ptn")
@@ -1759,7 +2031,7 @@ def test_the_plain_native_variant_serves_without_a_draft(hub, monkeypatch, capsy
     for draft in ("dflash.ptn", "dflash2.ptn"):
         (hub.snapshot / folder).mkdir(parents=True, exist_ok=True)
         (hub.snapshot / folder / draft).write_bytes(b"draft")
-    assert main(["pull", "glimmer", "--variant", variant]) == 0
+    assert main(["pull", "1.0", "--variant", variant]) == 0
     assert sorted(item.args[1] for item in hub.fetch.call_args_list) == sorted([base, vision])
     serve = Mock()
     monkeypatch.setattr(runtime, "serve", serve)

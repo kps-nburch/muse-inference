@@ -26,13 +26,18 @@ The ROCm build is available only from [GitHub Releases](https://github.com/meta-
 uv pip install ./muse_inference-*+rocm10.0-*.whl
 ```
 
-For a local `.ptn` export, see [Serve a local release-candidate model](../README.md#other-setup-options) in the README.
+For a local `.ptn` export, see [Serve a local model](../README.md#other-setup-options) in the README.
 
 To upgrade, repeat with the newer ROCm wheel rather than installing by package name.
 
 ## How serve finds the runtime and chooses the device
 
-With the ROCm build, `muse-inference pull glimmer` downloads the `.ptn` export that its worker serves, with its vision package and DFlash draft (about 20 GB), so `serve` takes images. It refuses the CUDA `.pte` exports.
+Glimmer 1.5 has no native `.ptn` export. The ROCm build rejects `pull glimmer` and `pull 1.5` before downloading anything. To use Glimmer 1.0 with its vision package and DFlash draft (about 20 GB), run
+
+```sh
+muse-inference pull 1.0
+muse-inference serve
+```
 
 `muse-inference serve` looks for the ROCm runtime in this order and puts the first complete match first on the worker's library path, printing `ROCm runtime: …`, unless it already leads the path (elsewhere on the path, it moves to the front):
 
