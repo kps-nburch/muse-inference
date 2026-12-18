@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from muse_inference import runtime
+from muse_inference import glimmer, runtime
 from muse_inference.config import load_settings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +59,31 @@ def test_macos_keeps_mlx_and_dflash_defaults(tmp_path, monkeypatch):
     assert options[options.index("--backend") + 1] == "mlx"
     assert "--data-path" not in options
     assert "--dflash" in options
+
+
+def test_no_image_serves_a_vision_pte_as_text_only(tmp_path, monkeypatch, vision_pte):
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(glimmer, "launcher_help", lambda: "--image, --no-image")
+    model = tmp_path / "model.pte"
+    model.write_bytes(vision_pte)
+    (tmp_path / "pos_embed.bin").touch()
+    (tmp_path / "aoti_cuda_blob.ptd").touch()
+    images = load_settings({})
+    options = runtime.server_options(model, images)
+    assert options[options.index("--pos-embed-path") + 1] == str(tmp_path / "pos_embed.bin")
+    assert "--no-image" not in options
+    assert glimmer.accepts_images(model, images)
+    text = images.model_copy(update={"image": False})
+    options = runtime.server_options(model, text)
+    assert "--no-image" in options
+    assert "--pos-embed-path" not in options
+    assert not glimmer.accepts_images(model, text)
+    monkeypatch.setattr(glimmer, "launcher_help", lambda: "")
+    with pytest.raises(ValueError, match="no --no-image"):
+        runtime.server_options(model, text)
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    with pytest.raises(ValueError, match="needs the CUDA build"):
+        runtime.server_options(model, text)
 
 
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])

@@ -35,6 +35,8 @@ def supports_images(model: Path) -> bool:
 
 def accepts_images(model: Path, settings: Settings) -> bool:
     """Whether serve takes images for this model: a .pte with its vision program, or a .ptn with a vision package."""
+    if not settings.image:
+        return False
     return supports_images(model) or (model.suffix == ".ptn" and bool(settings.native_vision_ptn))
 
 
@@ -202,6 +204,8 @@ def native_vision_options(settings: Settings) -> list[str]:
     """
     if not settings.native_vision_ptn:
         return []
+    if not settings.image:
+        raise ValueError("--no-image serves text only; omit --native-vision-ptn.")
     if "--native-vision-ptn" not in launcher_help():
         raise ValueError("This installation cannot serve images with .ptn models: its launcher has no native vision support.")
     vision = Path(settings.native_vision_ptn).expanduser().resolve()
@@ -293,6 +297,17 @@ def default_max_tokens_options(settings: Settings) -> list[str]:
 MAX_VISION_PATCHES = 4096
 
 
+def image_options(model: Path, settings: Settings, backend: str) -> list[str]:
+    """A .pte with a vision encoder: its position table, or --no-image to serve it as text only."""
+    if settings.image:
+        return ["--pos-embed-path", str(model.with_name("pos_embed.bin"))]
+    if backend != "cuda":
+        raise ValueError("--no-image needs the CUDA build; on Metal a .pte with a vision encoder always serves images.")
+    if "--no-image" not in launcher_help():
+        raise ValueError("This installation cannot serve a vision .pte as text only: its launcher has no --no-image.")
+    return ["--no-image"]
+
+
 def server_options(model: Path, settings: Settings) -> list[str]:
     tokenizer = resource_path(settings.tokenizer)
     native = model.suffix == ".ptn"
@@ -353,7 +368,7 @@ def server_options(model: Path, settings: Settings) -> list[str]:
             raise ValueError(f"CUDA export data missing: {data}. Keep the .pte and .ptd together.")
         options.extend(["--data-path", str(data)])
     if supports_images(model):
-        options.extend(["--pos-embed-path", str(model.with_name("pos_embed.bin"))])
+        options.extend(image_options(model, settings, backend))
     if settings.dflash:
         options.extend(["--dflash", "--dflash-n-draft", str(settings.dflash_n_draft)])
     if settings.kv_storage is not None:

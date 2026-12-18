@@ -14,7 +14,7 @@ CLIENTS = ("muse", "pi", "omp", "hermes", "opencode", "open-webui")
 UNADVERTISED_SETTINGS = frozenset({
     "tokenizer", "kv_storage", "helion_kernels", "helion_attention", "device_optimized_linears", "native_device",
     "native_dflash_on_cpu", "dflash_draft", "native_dflash_stats", "native_dflash_max_verify_rows",
-    "native_cpu_threads", "native_kv_storage", "native_vision_ptn", "default_max_tokens",
+    "native_cpu_threads", "native_kv_storage", "native_vision_ptn", "default_max_tokens", "image",
 })
 
 
@@ -152,6 +152,11 @@ by the client on each request.""",
         "--dflash", action=argparse.BooleanOptionalAction, default=None,
         help=f"Speculative decoding; requires a matching model (default: selected model's mode, otherwise {dflash_mode} "
         "for a .pte; a .ptn uses it when a draft is set or found next to the model)",
+    )
+    command.add_argument(
+        "--image", action=argparse.BooleanOptionalAction, default=None,
+        help="Image prompts for a .pte with a vision encoder; --no-image serves text only and never loads the encoder "
+        "(CUDA; default: on)",
     )
     command.add_argument("--dflash-n-draft", type=int, help=f"Draft tokens per step; 0 uses the model's maximum (default: {default_value('dflash_n_draft')})")
     command.add_argument(

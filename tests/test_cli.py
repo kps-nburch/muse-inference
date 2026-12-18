@@ -393,6 +393,18 @@ def test_no_dflash_overrides_enabled_config(tmp_path, monkeypatch):
     assert serve.call_args.args[1].dflash is False
 
 
+@pytest.mark.parametrize(("flags", "image"), [([], True), (["--image"], True), (["--no-image"], False)])
+def test_serve_images_are_on_unless_turned_off(tmp_path, monkeypatch, flags, image):
+    from muse_inference import runtime
+
+    model = tmp_path / "model.pte"
+    model.write_bytes(b"test model")
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve", "--model", str(model), *flags]) == 0
+    assert serve.call_args.args[1].image is image
+
+
 @pytest.mark.parametrize("setting", [
     "port = 0", "concurrency = -1", "unknown = 1", "backends = 1",
     "[backends.cdua]\ncontext = 4096", "[backends.cuda]\nunknown = 1",
