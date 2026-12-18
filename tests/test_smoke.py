@@ -50,6 +50,42 @@ def test_wheel_smoke_passes_snapshot_filename_to_server(tmp_path, monkeypatch):
         run(tmp_path / "reports", checkpoint, model_format=".pte")
 
 
+def test_cuda_release_smoke_serves_a_solo_export_without_dflash(tmp_path, monkeypatch):
+    """The CUDA release smoke serves a local solo .pte with the serving defaults; that export has no
+    DFlash program, so the worker must not be asked for DFlash."""
+    import platform
+    from unittest.mock import Mock
+
+    import muse_inference
+    from muse_inference import glimmer, runtime
+    from muse_inference.cli import main
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    model = tmp_path / "solo.pte"
+    model.write_bytes(b"test program")
+    model.with_name("aoti_cuda_blob.ptd").write_bytes(b"test weights")
+    monkeypatch.setattr(muse_inference, "__file__", str(Path(sys.prefix) / "muse_inference/__init__.py"))
+    seen = []
+
+    def inspect_launch(command, **kwargs):
+        seen.append(command)
+        raise RuntimeError("checked server command")
+
+    monkeypatch.setattr(subprocess, "Popen", inspect_launch)
+    run = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/smoke_wheel.py"))["run"]
+    with pytest.raises(RuntimeError, match="checked server command"):
+        run(tmp_path / "reports", model, model_format=".pte")
+    command = seen[0]
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(command[command.index("serve"):]) == 0
+    settings = serve.call_args.args[1]
+    assert settings.dflash is False
+    options = glimmer.server_options(model, settings)
+    assert options[options.index("--backend") + 1] == "cuda"
+    assert "--dflash" not in options and "--dflash-n-draft" not in options
+
+
 @pytest.mark.parametrize("device", [None, "gpu"])
 def test_wheel_smoke_passes_the_native_device(tmp_path, monkeypatch, device):
     import muse_inference

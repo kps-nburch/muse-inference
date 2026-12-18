@@ -50,7 +50,7 @@ def test_linux_solo_loads_the_cuda_data_file(tmp_path, monkeypatch):
     options = runtime.server_options(model, settings)
     assert options[options.index("--backend") + 1] == "cuda"
     assert options[options.index("--data-path") + 1] == str(data)
-    assert "--dflash" not in options
+    assert "--dflash" not in options and "--dflash-n-draft" not in options
     data.unlink()
     with pytest.raises(ValueError, match="CUDA export data missing"):
         runtime.server_options(model, settings)
@@ -62,6 +62,24 @@ def test_macos_keeps_mlx_and_dflash_defaults(tmp_path, monkeypatch):
     assert options[options.index("--backend") + 1] == "mlx"
     assert "--data-path" not in options
     assert "--dflash" in options
+
+
+@pytest.mark.parametrize(("system", "drafts"), [("Darwin", 7), ("Linux", 15)])
+def test_default_draft_count_follows_the_backend(tmp_path, monkeypatch, system, drafts):
+    monkeypatch.setattr(platform, "system", lambda: system)
+    # CUDA keeps DFlash off for a local model; Mac turns it on.
+    assert load_settings({}).dflash is (system == "Darwin")
+    assert load_settings({}).dflash_n_draft == drafts
+    # A pulled DFlash variant that sets no count gets the backend's.
+    pulled = load_settings({}, model_defaults={"dflash": True})
+    assert (pulled.dflash, pulled.dflash_n_draft) == (True, drafts)
+    # A pulled variant's count and an explicit option still win over the backend default.
+    assert load_settings({}, model_defaults={"dflash_n_draft": 3}).dflash_n_draft == 3
+    assert load_settings({"dflash_n_draft": 0}).dflash_n_draft == 0
+    tmp_path.joinpath("model.pte").touch()
+    tmp_path.joinpath("aoti_cuda_blob.ptd").touch()
+    options = runtime.server_options(tmp_path / "model.pte", load_settings({"dflash": True}))
+    assert options[options.index("--dflash-n-draft") + 1] == str(drafts)
 
 
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
