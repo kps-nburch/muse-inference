@@ -107,7 +107,7 @@ access to a person's home directory or credentials. Temporary workspaces are not
 a sandbox.
 
 All machines need Python 3.11+, Git and an authenticated [GitHub CLI](https://cli.github.com/).
-Registration requires repository administration access. The native build jobs must also be able to fetch the private fork; this repository's `GITHUB_TOKEN` is not a cross-repo credential. Give the runner's build identity read access to it, never through a PAT or a person's credentials: a non-personal SSH key the organization's SSH remote in `.gitmodules` accepts, or an approved GitHub App, whose HTTPS token also needs a `url.<https>.insteadOf` rewrite of that SSH URL. Verify the access as that identity with `git ls-remote --symref "$(git config --file .gitmodules submodule.third-party/executorch.url)" HEAD`. Builds sync the submodule URL and fetch the committed gitlink, not the tip returned by the diagnostic.
+Registration requires repository administration access. Native builds fetch the pinned `pytorch/executorch` commit over public HTTPS; no separate ExecuTorch credential is required. Builds use the committed gitlink, not the current tip of upstream `main`.
 
 The Mac additionally
 needs macOS 26.2+, Xcode/Metal and a macOS 26.2+ SDK. The Linux runner needs the CUDA 13.2 toolkit, a compatible driver and GPU, and an x86-64-v3 CPU for Glimmer checkpoints. The wheel ABI and validation hardware are in **Linux CUDA** below.

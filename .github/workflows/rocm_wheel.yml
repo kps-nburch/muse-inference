@@ -41,7 +41,7 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        # Update the parent first; checkout then syncs and fetches the pinned fork.
+        # Update the parent first; checkout then syncs and fetches the pinned ExecuTorch commit.
         env: &parent-checkout
           GIT_CONFIG_COUNT: '1'
           GIT_CONFIG_KEY_0: submodule.recurse

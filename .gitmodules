@@ -1,4 +1,4 @@
 [submodule "third-party/executorch"]
 	path = third-party/executorch
-	url = org-26752604@github.com:fairinternal/executorch_guac.git
+	url = https://github.com/pytorch/executorch.git
 	branch = main
