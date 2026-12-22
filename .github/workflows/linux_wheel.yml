@@ -115,8 +115,9 @@ jobs:
       - name: Smoke test the installed wheel with a live model
         if: matrix.python == '3.13'
         # The tokenizer profile and token budget scale are passed only when their repository variables are set.
+        # The CUDA smoke model is a solo export, which has no DFlash program.
         run: >-
-          python packaging/smoke_wheel.py --format pte --model "$MUSE_INFERENCE_MODEL_PATH"
+          python packaging/smoke_wheel.py --format pte --model "$MUSE_INFERENCE_MODEL_PATH" --no-dflash
           ${MUSE_INFERENCE_SMOKE_TOKENIZER:+--tokenizer "$MUSE_INFERENCE_SMOKE_TOKENIZER"}
           ${MUSE_INFERENCE_SMOKE_BUDGET_SCALE:+--token-budget-scale "$MUSE_INFERENCE_SMOKE_BUDGET_SCALE"}
         env:

@@ -45,8 +45,7 @@ def test_linux_solo_loads_the_cuda_data_file(tmp_path, monkeypatch):
     model = tmp_path / "solo.pte"
     data = tmp_path / "aoti_cuda_blob.ptd"
     data.write_bytes(b"data")
-    settings = load_settings({})
-    assert settings.dflash is False
+    settings = load_settings({"dflash": False})
     options = runtime.server_options(model, settings)
     assert options[options.index("--backend") + 1] == "cuda"
     assert options[options.index("--data-path") + 1] == str(data)
@@ -67,8 +66,8 @@ def test_macos_keeps_mlx_and_dflash_defaults(tmp_path, monkeypatch):
 @pytest.mark.parametrize(("system", "drafts"), [("Darwin", 7), ("Linux", 15)])
 def test_default_draft_count_follows_the_backend(tmp_path, monkeypatch, system, drafts):
     monkeypatch.setattr(platform, "system", lambda: system)
-    # CUDA keeps DFlash off for a local model; Mac turns it on.
-    assert load_settings({}).dflash is (system == "Darwin")
+    # Both backends turn DFlash on by default.
+    assert load_settings({}).dflash is True
     assert load_settings({}).dflash_n_draft == drafts
     # A pulled DFlash variant that sets no count gets the backend's.
     pulled = load_settings({}, model_defaults={"dflash": True})

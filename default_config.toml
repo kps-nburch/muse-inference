@@ -82,9 +82,9 @@ device_optimized_linears = true
 # kv_storage = "q4_gs32_zpf16"
 
 [backends.cuda]
-# Off for a local CUDA .pte, which may be a solo export with no DFlash program.
-# A pulled DFlash variant, --dflash or dflash = true turns it on.
-dflash = false
+# On, as on Mac. A solo export has no DFlash program: serve it with --no-dflash
+# or dflash = false.
+dflash = true
 
 # Draft proposals per step when DFlash is on: 15 is the most the CUDA 16-row
 # DFlash verify block takes. Mac keeps the top-level 7. This table applies on any

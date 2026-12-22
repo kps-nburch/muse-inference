@@ -185,8 +185,9 @@ def test_config_file_requires_explicit_selection(tmp_path, monkeypatch):
 @pytest.mark.parametrize(("system", "context", "dflash"), [("Darwin", 16384, True), ("Linux", 8192, False)])
 def test_backend_tables_and_override_precedence(tmp_path, monkeypatch, system, context, dflash):
     monkeypatch.setattr(platform, "system", lambda: system)
-    assert load_settings({}).dflash is dflash
-    assert load_settings({}, model_defaults={"dflash": not dflash}).dflash is not dflash
+    # Both backends turn DFlash on by default; a pulled model's mode overrides that.
+    assert load_settings({}).dflash is True
+    assert load_settings({}, model_defaults={"dflash": False}).dflash is False
     path = tmp_path / "config.toml"
     path.write_text(
         "context = 4096\nport = 8001\n"
@@ -380,7 +381,7 @@ def test_explicit_file_still_works_in_directory_with_multiple_models(tmp_path, m
     monkeypatch.setattr(runtime, "serve", serve)
     assert main(["serve", "--model", str(selected)]) == 0
     assert serve.call_args.args[0] == selected
-    assert serve.call_args.args[1].dflash is (platform.system() != "Linux")
+    assert serve.call_args.args[1].dflash is True
 
 
 def test_no_dflash_overrides_enabled_config(tmp_path, monkeypatch):
@@ -472,7 +473,7 @@ def test_ptn_dflash_follows_the_native_table_not_the_platform_table(tmp_path, mo
                                                                     dflash, note):
     from muse_inference import runtime
 
-    monkeypatch.setattr(platform, "system", lambda: "Linux")  # [backends.cuda] turns DFlash off for a .pte
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
     model = tmp_path / "models/glimmer.ptn"
     model.parent.mkdir()
     model.write_bytes(b"ptn")
