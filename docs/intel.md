@@ -8,7 +8,7 @@ No custom quantization formats or pre-converted third-party weights are required
 
 - Linux x86-64 with the `xe` kernel driver and Intel Level Zero loader (`libze_loader`).
 - Intel Graphics Compiler (`ocloc`, tested with IGC `2.43.9`) to compile the Catalyst-ZE OpenCL C kernel module offline for `bmg-g31`.
-- A C++20 compiler and CMake to build `annul_muse_serve` from the pinned Apache-2.0 commit of `https://github.com/Kith-Precision-Services/annul.git` (`main`, commit `1c5402520afbf2d416a9f29c8d8cdf13bcd296ad`, recorded in `ANNUL_PIN_COMMIT` in `python/src/muse_inference/intel_ze.py`).
+- A C++20 compiler and CMake to build `annul_muse_serve` from the pinned Apache-2.0 commit of `https://github.com/Kith-Precision-Services/annul.git` (`main`, commit `f069c9cdc3440f147929ced5561bb3fae74a7160`, recorded in `ANNUL_PIN_COMMIT` in `python/src/muse_inference/intel_ze.py`).
 
 ## Build and compile the Xe2 OCP MXFP4 kernels
 
@@ -40,7 +40,7 @@ annul_muse_serve \
 
 ## Serve on 1, 2, or 3 Intel Arc Pro B70 GPUs
 
-The `--intel-ze` flag discovers Intel display/compute GPUs (`vendor=0x8086`, PCI class `0x0300`/`0x0380`) in sysfs order, sets `ZE_ENABLE_PCI_ID_DEVICE_ORDER=1`, and defaults to linear DFlash-2 verification (`--dflash-tree-nodes 0 --verify-bucket 0 --no-coupled-gumbel`), which outperforms `tree_nodes=16` on `MXFP4` (`43.7–72.6 tok/s` vs `13.5 tok/s`). Pass `--intel-kv-quant tq4` to enable 4-bit TurboQuant (`TQ4`) KV quantization, expanding KV pool capacity ~4×. Pass `--dflash-n-draft 15` to match the 15-token draft width used in the benchmarks below.
+The `--intel-ze` flag discovers Intel display/compute GPUs (`vendor=0x8086`, PCI class `0x0300`/`0x0380`) in sysfs order, sets `ZE_ENABLE_PCI_ID_DEVICE_ORDER=1`, and defaults to linear DFlash-2 verification (`--dflash-tree-nodes 0 --verify-bucket 0 --no-coupled-gumbel`), which leads across `PP2`/`PP3` `TQ4` (`64.5–72.6 tok/s` vs `49.2 tok/s` for `tree=16`). Pass `--intel-kv-quant tq4` to enable 4-bit TurboQuant (`TQ4`) KV quantization, expanding KV pool capacity ~4×. Pass `--dflash-n-draft 15` to match the 15-token draft width used in the benchmarks below.
 
 ```sh
 # 1× Intel Arc Pro B70 (PP1, fp16 KV default)
@@ -79,7 +79,7 @@ muse-inference serve \
 
 ## Measured Intel Arc Pro B70 benchmarks
 
-All Catalyst-ZE measurements below ran live against Meta's official Muse-Glimmer-1.5-30B checkpoint packed to OCP `MXFP4` with `graphs=on` (except the `1× B70 (PP1) dflash15 tree=16, CG (fp16, no-graph)` row); `PP1`/`PP2` ran at `150W PL1 / 165W PL2 (tau=1ms)` per GPU and `PP3` ran at `175W PL1 / 190W PL2 (tau=1ms)` per GPU.
+All Catalyst-ZE measurements below ran live against Meta's official Muse-Glimmer-1.5-30B checkpoint packed to OCP `MXFP4` with `graphs=on` (except the pre-fix `tree=16, CG` row); `PP1`/`PP2` plain rows ran at `150W PL1 / 165W PL2 (tau=1ms)` per GPU and all pinned `f069c9c` rows ran at `175W PL1 / 190W PL2 (tau=1ms)` per GPU.
 
 ### Baseline comparison (`1× Intel Arc Pro B70`)
 
@@ -94,29 +94,32 @@ Prior `llama.cpp` runs used `native-int4` (`Q4_K`):
 | `llama.cpp` SYCL | plain `fp16` / `q4_1` | `425` | `34.1` | Returned HTTP 500 after initial run |
 | `llama.cpp` SYCL | `dflash15` `q4_1` | TTFT `48.5 s` | `20.31` | Returned HTTP 500 after initial run |
 
-### Catalyst-ZE OCP `MXFP4` scaling (`PP1`, `PP2`, `PP3`)
+### Catalyst-ZE OCP `MXFP4` scaling (`PP1`, `PP2`, `PP3`, pinned `f069c9c`)
 
 | Config | `code` tg (tok/s) | `arch` tg (tok/s) | Prefill `362 / 1357 / 2679` (tok/s) | Aggregate `B=1 / 2 / 4 / 8 / 16 / 32` (tok/s) | KV pool tokens | Tool call |
 |---|---|---|---|---|---|---|
 | `1× B70 (PP1)` plain `fp16` (v1) | `25.87` | `25.81` | `346.67 / 441.63 / 459.36` | `24.64 / 25.90 / 49.97 / 92.06 / — / —` | `892,023` | PASS |
 | `1× B70 (PP1)` plain `fp16` (v2 K-split) | `25.63` | `25.50` | `347.55 / 443.19 / 462.65` | `24.39 / 32.72 / 61.99 / 114.07 / — / —` | `892,023` | PASS |
-| `1× B70 (PP1)` `dflash15` tree=16, CG (`fp16`, no-graph) | `13.51` | `13.29` | `421.05 / 458.14 / 464.49` | `14.28 / 23.75 / 61.34 / 112.61 / 178.94 / —` | `648,244` | PASS |
-| `1× B70 (PP1)` linear `dflash15` `fp16` | **`43.73`** | **`33.92`** | `421.61 / 464.85 / 469.52` | `41.25 / 32.58 / 61.62 / 113.46 / 180.15 / —` | `648,244` | PASS |
-| `1× B70 (PP1)` linear `dflash15` `tq4` | **`57.42`** | **`37.89`** | `419.33 / 459.79 / 463.75` | `59.35 / 32.58 / 61.68 / 113.67 / 179.49 / —` | `2,807,310` | PASS |
+| `1× B70 (PP1)` `dflash15` tree=16, CG (`fp16`, pre-fix #184, no-graph) | `13.51` | `13.29` | `421.05 / 458.14 / 464.49` | `14.28 / 23.75 / 61.34 / 112.61 / 178.94 / —` | `648,244` | PASS |
+| `1× B70 (PP1)` `dflash15` tree=16, CG (`fp16`, `f069c9c`) | **`46.41`** | **`36.06`** | `421.54 / 458.59 / 464.65` | `46.48 / — / 61.95 / — / — / —` | `648,244` | PASS |
+| `1× B70 (PP1)` linear `dflash15` `fp16` (`f069c9c`) | **`43.92`** | **`33.89`** | `422.39 / 465.28 / 470.13` | `41.42 / 32.78 / 61.99 / 114.01 / 181.01 / —` | `648,244` | PASS |
+| `1× B70 (PP1)` linear `dflash15` `tq4` (`f069c9c`) | **`57.24`** | **`37.69`** | `416.85 / 458.54 / 464.08` | `59.40 / 32.46 / 61.41 / 113.16 / 178.75 / —` | `2,807,310` | PASS |
 | `2× B70 (PP2, 26+26)` plain `fp16` | `28.58` | `28.54` | `371.14 / 629.72 / 748.35` | `27.28 / 44.22 / 60.12 / 111.91 / 199.42 / —` | `2,976,098` | PASS |
-| `2× B70 (PP2, 26+26)` linear `dflash15` `fp16` | **`47.80`** | **`34.83`** | `420.62 / 652.56 / 766.46` | `47.40 / 43.77 / 59.71 / 111.21 / 198.17 / —` | `2,523,365` | PASS |
-| `2× B70 (PP2, 26+26)` linear `dflash15` `tq4` | **`72.60`** | **`40.34`** | `417.79 / 643.98 / 752.55` | `49.40 / 43.52 / 59.25 / 110.38 / 196.74 / —` | `9,426,556` | PASS |
+| `2× B70 (PP2, 26+26)` linear `dflash15` `fp16` (`f069c9c`) | **`50.39`** | **`35.73`** | `386.83 / 613.21 / 740.97` | `43.78 / 43.62 / 59.39 / 110.28 / 195.82 / —` | `2,523,365` | PASS |
+| `2× B70 (PP2, 26+26)` linear `dflash15` `tq4` (`f069c9c`) | **`72.63`** | **`41.72`** | `391.19 / 620.73 / 743.22` | `50.98 / 43.55 / 59.34 / 110.43 / 196.71 / —` | `9,426,556` | PASS |
 | `3× B70 (PP3, 18+18+16)` plain `fp16` | `27.83` | `27.79` | `366.49 / 741.37 / 941.73` | `26.49 / 37.94 / 65.86 / 94.92 / 132.17 / —` | `4,839,283` | PASS |
-| `3× B70 (PP3, 18+18+16)` linear `dflash15` `fp16` | **`43.80`** | **`35.74`** | `415.16 / 760.53 / 964.99` | `53.95 / 38.00 / 64.87 / 93.47 / 130.57 / —` | `4,634,200` | PASS |
-| `3× B70 (PP3, 18+18+16)` linear `dflash15` `tq4` | **`55.57`** | **`36.86`** | `414.47 / 754.34 / 862.87` | `44.77 / 38.11 / 64.93 / 93.37 / 129.91 / 166.90` | **`17,482,041`** | PASS |
+| `3× B70 (PP3, 18+18+16)` linear `dflash15` `fp16` (`f069c9c`) | **`44.25`** | **`40.12`** | `363.22 / 675.93 / 925.03` | `55.41 / 37.74 / 64.57 / 109.48 / 189.54 / —` | `4,634,200` | PASS |
+| `3× B70 (PP3, 18+18+16)` linear `dflash15` `tq4` (`f069c9c`) | **`64.48`** | **`39.49`** | `368.06 / 698.03 / 872.53` | `43.52 / 37.95 / 64.74 / 110.56 / 190.76 / 293.84` | **`17,482,041`** | PASS |
+| `3× B70 (PP3, 18+18+16)` `dflash15` tree=16, CG (`tq4`, `f069c9c`) | `49.19` | `34.93` | `357.12 / 673.78 / 897.59` | `51.72 / — / 64.40 / — / — / —` | `17,482,041` | PASS |
 
 - Moving `wmma16_int8` from uncoalesced row-strided loads (v1) to coalesced zero-WG-barrier K-split `DPAS.s8 k32` (v2) lifted concurrent throughput by **+24–26%** (`B=2: 25.90 → 32.72`, `B=4: 49.97 → 61.99`, `B=8: 92.06 → 114.07 tok/s`).
-- `PP1` and `PP2` ran at `150W PL1 / 165W PL2 (tau=1ms)` per GPU with `--slots 16` (`effective_max_active_decode=16`). `PP3` ran at `175W PL1 / 190W PL2 (tau=1ms)` per GPU with `--slots 32` (`effective_max_active_decode=4`, which accounts for the lower `B=8/16` aggregate vs `PP2` while still scaling to `166.90 tok/s` at `B=32`).
-- Across `PP1 → PP2 → PP3`, 2,679-token prefill scaled **`469.52 → 766.46 → 964.99 tok/s` (`2.06×`)**, and `TQ4` KV pool capacity scaled **`2,807,310 → 9,426,556 → 17,482,041` tokens (`6.2×`)** with zero GPU faults across the entire `PP3` sweep.
-- All 11 `PP1`/`PP2`/`PP3` runs passed tool-call verification (`get_weather`). Across all eight `PP1` and `PP2` runs plus `PP3` plain/`fp16` linear `dflash15`, prefill hashes matched identically (`362t=9f72b1f9bb7a`, `1357t=4bc0512cf93f`, `2679t=8ccd16970b0d`), and `PP2` linear `dflash15` `fp16` matched `PP1` plain `fp16` v2 bit-for-bit on both `code` (`7d32775e8d65`) and `arch` (`043772b4f740`). Multi-turn codeword recall passed within the 192-token budget on `PP2` linear `dflash15` `tq4`, `PP3` plain `fp16`, and `PP3` linear `dflash15` `fp16`.
+- Annul PR #184 (`f069c9c`, fixing F32 tap compaction/PP sync when the Q8 INT8 activation path reads them) lifted `1× B70` `tree=16, CG` from `13.51 / 13.29` to **`46.41 / 36.06 tok/s` (`3.4×`)**, matching linear `dflash15` `fp16` output hashes bit-for-bit (`7af5d49c4426` / `043772b4f740`), and lifted `PP3` linear `dflash15` `tq4` `code` from `55.57` to **`64.48 tok/s`**.
+- `PP1` and `PP2` ran with `--slots 16 --max-active-decode 16`; `PP3` `f069c9c` rows ran with `--slots 32 --max-active-decode 32` (reaching **`293.84 tok/s` aggregate at `B=32`**), whereas the earlier `PP3` plain row ran with `--slots 32` (auto `effective_max_active_decode=4`, limiting `B=8/16`).
+- Across `PP1 → PP2 → PP3`, 2,679-token prefill scaled **`470.13 → 740.97 → 925.03 tok/s` (`1.97×`; `964.99 tok/s` pre-fix)**, and `TQ4` KV pool capacity scaled **`2,807,310 → 9,426,556 → 17,482,041` tokens (`6.2×`)** with zero GPU faults across the entire 8-run `f069c9c` sweep.
+- All 13 rows passed tool-call verification (`get_weather`). Every `fp16` `PP1`/`PP2`/`PP3` row plus `PP1` `tq4`, `PP2` `tq4`, and `PP3` `tree=16` `tq4` produced identical prefill hashes (`362t=9f72b1f9bb7a`, `1357t=4bc0512cf93f`, `2679t=8ccd16970b0d`), and `PP2` linear `dflash15` `fp16` matched `PP1` plain `fp16` v2 bit-for-bit on both `code` (`7d32775e8d65`) and `arch` (`043772b4f740`). Multi-turn codeword recall passed within the 192-token budget on `PP2` linear `dflash15` `tq4`, `PP3` plain `fp16`, and `PP3` linear `dflash15` `fp16`.
 
 ## Notes and limitations
 
-- `intel_ze.py` pins `Kith-Precision-Services/annul` `main` at commit `1c5402520afbf2d416a9f29c8d8cdf13bcd296ad` (PR #183).
-- Tree verification with `--dflash-tree-nodes 16` and coupled Gumbel-Max currently drops acceptance on `MXFP4` (observed `13.51 tok/s`); `--intel-ze` therefore defaults to linear DFlash-2 (`--dflash-tree-nodes 0 --verify-bucket 0 --no-coupled-gumbel`).
+- `intel_ze.py` pins `Kith-Precision-Services/annul` `main` at commit `f069c9cdc3440f147929ced5561bb3fae74a7160` (PR #183 + PR #184 F32 tap fix).
+- `--intel-ze` defaults to linear DFlash-2 (`--dflash-tree-nodes 0 --verify-bucket 0 --no-coupled-gumbel`), which remains fastest on `PP2`/`PP3` `TQ4` (`72.63` / `64.48 tok/s` vs `49.19 tok/s` for `tree=16`). `tree=16` with coupled Gumbel-Max also runs cleanly on `f069c9c` (`46.41 tok/s` on `1× B70`, `49.19 tok/s` on `3× B70`).
 - If a host has a wedged/dropped PCI device whose config-space vendor ID reads `0xFFFF`, Annul's `resolve_pci_bdf_to_ze_ordinal` (`keel/include/kps/keel/muse_pp_ipc.hpp`) skips it so Level Zero ordinal mapping stays aligned with live cards.

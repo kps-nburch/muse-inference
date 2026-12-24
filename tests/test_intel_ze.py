@@ -9,7 +9,7 @@ from muse_inference import cli, intel_ze
 
 def test_annul_pin_set():
     assert intel_ze.ANNUL_BRANCH == "main"
-    assert intel_ze.ANNUL_PIN_COMMIT == "1c5402520afbf2d416a9f29c8d8cdf13bcd296ad"
+    assert intel_ze.ANNUL_PIN_COMMIT == "f069c9cdc3440f147929ced5561bb3fae74a7160"
     assert len(intel_ze.ANNUL_PIN_COMMIT) == 40
 
 

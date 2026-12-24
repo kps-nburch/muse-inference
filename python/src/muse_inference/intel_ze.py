@@ -21,7 +21,7 @@ from typing import Literal
 
 ANNUL_REPO_URL = "https://github.com/Kith-Precision-Services/annul.git"
 ANNUL_BRANCH = "main"
-ANNUL_PIN_COMMIT = "1c5402520afbf2d416a9f29c8d8cdf13bcd296ad"
+ANNUL_PIN_COMMIT = "f069c9cdc3440f147929ced5561bb3fae74a7160"
 
 INTEL_PCI_VENDOR = "0x8086"
 DISPLAY_PCI_CLASSES = ("0x0300", "0x0380")
